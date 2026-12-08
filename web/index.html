@@ -142,13 +142,13 @@
   .utt-meta { font-size: 11px; color: #4b5563; margin-bottom: 3px; font-weight: 600; }
   .utt-text { font-size: 18px; line-height: 1.6; color: #111827; }
   .interim-box {
-    border-top: 1px solid #d97706;
+    border: 1px solid #d97706;
+    border-left: 4px solid #d97706;
     background: #fef9c3;
     padding: 8px 12px;
     font-size: 18px;
     line-height: 1.5;
     color: #111827;
-    min-height: 44px;
     display: none;
   }
   textarea#notepad {
@@ -242,8 +242,8 @@
     </div>
     <div id="streamBody" class="stream-body">
       <div style="color:#6b7280; font-style:italic;">Click "Pick Up / Start Call" (or answer in Linphone) and speak...</div>
+      <div id="interimBox" class="interim-box"></div>
     </div>
-    <div id="interimBox" class="interim-box"></div>
   </div>
 
   <div class="pane">
@@ -277,7 +277,12 @@ function startTimer() {
 function stopTimer() { if (timerInterval) { clearInterval(timerInterval); timerInterval = null; } }
 function sendCmd(obj) { if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj)); }
 function copyAll() { navigator.clipboard.writeText(notepad.value); fileFooter.textContent = "Copied full transcript to clipboard"; }
-function clearStream() { streamBody.innerHTML = ""; interimBox.style.display = "none"; interimBox.textContent = ""; }
+function clearStream() {
+  streamBody.innerHTML = "";
+  streamBody.appendChild(interimBox);
+  interimBox.style.display = "none";
+  interimBox.textContent = "";
+}
 
 function updateIncidentUI(inc) {
   if (!inc) return;
@@ -336,21 +341,17 @@ function connectWS() {
         interimBox.style.display = "none";
         stopTimer();
       }
-    if (d.type === "interim") {
-      // Insert interim line beneath the most recent finalized utterance (if any)
-      const lastUtt = streamBody.querySelector(".utt:last-child");
-      interimBox.className = "utt interim-box";
-      interimBox.innerHTML = `<div class="utt-meta">[${d.time}] ${d.speaker || "CALLER"}]</div><div class="utt-text">${d.text}</div>`;
-      if (lastUtt) {
-        streamBody.insertBefore(interimBox, lastUtt.nextSibling);
-      } else {
-        streamBody.appendChild(interimBox);
-      }
-    } else if (d.type === "final") {      // Remove any previous interim box before adding new final      const prevInterim = streamBody.querySelector(".utt.interim-box");      if (prevInterim) streamBody.removeChild(prevInterim);      interimBox.style.display = "none";      const row = document.createElement("div");      row.className = "utt" + (d.speaker === "OPERATOR" ? " op" : "");      row.innerHTML = `<div class="utt-meta">[${d.time}] ${d.speaker || "CALLER"} (${(d.lang || "ne").toUpperCase()})</div><div class="utt-text"></div>`;      const row = document.createElement("div");
+    } else if (d.type === "interim") {
+      interimBox.style.display = "block";
+      interimBox.textContent = `[${d.speaker || "CALLER"}]: ${d.text}`;
+      streamBody.scrollTop = streamBody.scrollHeight;
+    } else if (d.type === "final") {
+      interimBox.style.display = "none";
+      const row = document.createElement("div");
       row.className = "utt" + (d.speaker === "OPERATOR" ? " op" : "");
       row.innerHTML = `<div class="utt-meta">[${d.time}] ${d.speaker || "CALLER"} (${(d.lang || "ne").toUpperCase()})</div><div class="utt-text"></div>`;
       row.querySelector(".utt-text").textContent = d.text;
-      streamBody.appendChild(row);
+      streamBody.insertBefore(row, interimBox);
       streamBody.scrollTop = streamBody.scrollHeight;
       if (d.incident) updateIncidentUI(d.incident);
     } else if (d.type === "file_sync") {
