@@ -1,0 +1,6 @@
+sherpa-onnx
+sounddevice
+numpy
+websockets
+rapidfuzz
+huggingface_hub

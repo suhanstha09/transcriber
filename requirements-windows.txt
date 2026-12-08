@@ -1,0 +1,6 @@
+sherpa-onnx
+pyaudiowpatch
+numpy
+websockets
+rapidfuzz
+psutil
