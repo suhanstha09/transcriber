@@ -467,7 +467,7 @@ def linphone_monitor_loop():
 
 clients: set = set()
 
-async def broadcast(payload: dict):
+def broadcast(payload: dict):
     if not ws_loop or not clients:
         return
     msg = json.dumps(payload, ensure_ascii=False)
