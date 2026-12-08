@@ -478,70 +478,73 @@ def broadcast(payload: dict):
 async def ws_handler(websocket, path=None):
     global active_lang, current_incident, current_txt_path, current_txt_path
     clients.add(websocket)
-    await websocket.send(json.dumps({
-        "type": "call_state",
-        "state": call_state,
-        "caller_id": caller_id,
-        "filename": current_txt_path.name if current_txt_path else "",
-    }, ensure_ascii=False))
-    if current_txt_path and current_txt_path.exists():
-        with file_lock:
-            safe_text = current_txt_path.read_text(encoding="utf-8-sig", errors="replace")
-        await websocket.send(json.dumps({
-            "type": "file_sync",
-            "filename": current_txt_path.name,
-            "content": safe_text,
-            "incident": current_incident,
-        }, ensure_ascii=False))
-
     try:
-        async for message in websocket:
-            data = json.loads(message)
-            action = data.get("action")
-            if action == "set_lang" and data.get("lang") in recognizers:
-                active_lang = data["lang"]
-            elif action == "simulate_ringing":
-                handle_incoming(data.get("caller_id", "9847012345"))
-            elif action == "call_start":
-                handle_call_start(data.get("caller_id", "Unknown"))
-            elif action == "call_end":
-                handle_call_end()
-            elif action == "set_incident":
-                code = data.get("code", "")
-                if code in INCIDENT_RULES:
-                    rule = INCIDENT_RULES[code]
-                    current_incident = {
-                        "code": code,
-                        "label": rule["label"],
-                        "dispatch": rule["dispatch"],
-                        "priority": rule["priority"],
-                        "confidence": 1.0,
-                    }
-                    write_txt_file(sync_ui=True)
-                elif code == "GENERAL_INQUIRY":
-                    current_incident = {
-                        "code": "GENERAL_INQUIRY",
-                        "label": "General Inquiry / Unclassified",
-                        "dispatch": "Police Control (100)",
-                        "priority": "NORMAL",
-                        "confidence": 1.0,
-                    }
-                    write_txt_file(sync_ui=True)
-            elif action == "save_note":
-                content = data.get("content", "")
-                if not isinstance(content, str):
-                    continue
-                TRANSCRIPTS_DIR.mkdir(parents=True, exist_ok=True)
-                with file_lock:
-                    if current_txt_path is None:
-                        stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-                        current_txt_path = TRANSCRIPTS_DIR / f"Call_{stamp}_Manual.txt"
-                    with open(current_txt_path, "w", encoding="utf-8-sig", newline="\n") as f:
-                        f.write(content)
-                        f.flush()
-            elif action in ("open_notepad", "open_txt"):
-                if current_txt_path and current_txt_path.exists():
-                    subprocess.Popen(["xdg-open", str(current_txt_path)])
+        await websocket.send(json.dumps({
+            "type": "call_state",
+            "state": call_state,
+            "caller_id": caller_id,
+            "filename": current_txt_path.name if current_txt_path else "",
+        }, ensure_ascii=False))
+        if current_txt_path and current_txt_path.exists():
+            with file_lock:
+                safe_text = current_txt_path.read_text(encoding="utf-8-sig", errors="replace")
+            await websocket.send(json.dumps({
+                "type": "file_sync",
+                "filename": current_txt_path.name,
+                "content": safe_text,
+                "incident": current_incident,
+            }, ensure_ascii=False))
+
+        try:
+            async for message in websocket:
+                data = json.loads(message)
+                action = data.get("action")
+                if action == "set_lang" and data.get("lang") in recognizers:
+                    active_lang = data["lang"]
+                elif action == "simulate_ringing":
+                    handle_incoming(data.get("caller_id", "9847012345"))
+                elif action == "call_start":
+                    handle_call_start(data.get("caller_id", "Unknown"))
+                elif action == "call_end":
+                    handle_call_end()
+                elif action == "set_incident":
+                    code = data.get("code", "")
+                    if code in INCIDENT_RULES:
+                        rule = INCIDENT_RULES[code]
+                        current_incident = {
+                            "code": code,
+                            "label": rule["label"],
+                            "dispatch": rule["dispatch"],
+                            "priority": rule["priority"],
+                            "confidence": 1.0,
+                        }
+                        write_txt_file(sync_ui=True)
+                    elif code == "GENERAL_INQUIRY":
+                        current_incident = {
+                            "code": "GENERAL_INQUIRY",
+                            "label": "General Inquiry / Unclassified",
+                            "dispatch": "Police Control (100)",
+                            "priority": "NORMAL",
+                            "confidence": 1.0,
+                        }
+                        write_txt_file(sync_ui=True)
+                elif action == "save_note":
+                    content = data.get("content", "")
+                    if not isinstance(content, str):
+                        continue
+                    TRANSCRIPTS_DIR.mkdir(parents=True, exist_ok=True)
+                    with file_lock:
+                        if current_txt_path is None:
+                            stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+                            current_txt_path = TRANSCRIPTS_DIR / f"Call_{stamp}_Manual.txt"
+                        with open(current_txt_path, "w", encoding="utf-8-sig", newline="\n") as f:
+                            f.write(content)
+                            f.flush()
+                elif action in ("open_notepad", "open_txt"):
+                    if current_txt_path and current_txt_path.exists():
+                        subprocess.Popen(["xdg-open", str(current_txt_path)])
+    except websockets.exceptions.ConnectionClosed:
+        pass
     finally:
         clients.discard(websocket)
 
