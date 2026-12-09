@@ -58,7 +58,7 @@
     font-size: 13px;
     font-family: inherit;
   }
-  button, a.btn {
+  button {
     border: 1px solid #6b7280;
     background: #f9fafb;
     color: #111827;
@@ -66,10 +66,9 @@
     font-size: 12px;
     font-weight: 600;
     cursor: pointer;
-    text-decoration: none;
     display: inline-block;
   }
-  button:hover, a.btn:hover { background: #e5e7eb; }
+  button:hover { background: #e5e7eb; }
   button.primary { background: #0b3d6b; color: #ffffff; border-color: #0b3d6b; }
   button.primary:hover { background: #082d50; }
   button.danger { background: #b91c1c; color: #ffffff; border-color: #991b1b; }
@@ -188,16 +187,11 @@
     <span id="callState" class="call-state">STANDBY</span>
     <span id="callTimer" style="font-weight:700;">00:00</span>
     <span class="label">Caller ID:</span>
-    <input type="text" id="callerInput" value="9847012345" style="width:125px;">
-    <button onclick="sendCmd({action:'simulate_ringing', caller_id: callerInput.value})">Simulate Ringing</button>
+    <input type="text" id="callerInput" placeholder="Caller ID" style="width:125px;">
     <button class="primary" onclick="sendCmd({action:'call_start', caller_id: callerInput.value})">Pick Up / Start Call</button>
     <button class="danger" onclick="sendCmd({action:'call_end'})">End Call</button>
   </div>
   <div class="strip-group">
-    <a class="btn" href="tel:100">100</a>
-    <a class="btn" href="tel:101">101</a>
-    <a class="btn" href="tel:102">102</a>
-    <a class="btn" href="tel:103">103</a>
     <button class="primary" onclick="sendCmd({action:'open_txt'})">Open .txt</button>
     <button onclick="copyAll()">Copy Transcript</button>
     <button onclick="clearStream()">Clear</button>

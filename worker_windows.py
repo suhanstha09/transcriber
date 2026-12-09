@@ -530,8 +530,6 @@ async def ws_handler(websocket, path=None):
             action = data.get("action")
             if action == "set_lang" and data.get("lang") in recognizers:
                 active_lang = data["lang"]
-            elif action == "simulate_ringing":
-                handle_incoming(data.get("caller_id", "9847012345"))
             elif action == "call_start":
                 handle_call_start(data.get("caller_id", "Unknown"))
             elif action == "call_end":
