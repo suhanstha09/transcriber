@@ -4,7 +4,7 @@ Local Linux WebSocket & UDP worker for real-time Nepali/Hindi call transcription
 and Nepal Police incident classification using sherpa-onnx (no LLMs, no PyTorch, no cloud APIs).
 
 Features:
-  * Automatically starts after microphone and system-output speech are detected within 10 seconds
+  * Starts transcription only after an explicit softphone or UI call-start event
   * Stops after 15 seconds without detected speech on either side
   * 16 kHz mono float32 audio from the microphone and PulseAudio/PipeWire monitor
   * Two sherpa-onnx OfflineRecognizers (Nepali + Hindi) via from_nemo_ctc
@@ -350,11 +350,6 @@ def process_audio_stream(read_chunk, capture_sr: int, speaker: str):
 
         rms_val = float(np.sqrt(np.mean(chunk_16k ** 2)))
         thresh = max(0.0065, noise_floor * 2.2)
-        action = conversation_detector.observe(speaker, rms_val >= thresh, is_transcribing)
-        if action == "start":
-            handle_call_start("Auto-detected")
-        elif action == "end":
-            handle_call_end()
 
         if not is_transcribing:
             if speech_buf.size >= 4000:
@@ -365,7 +360,11 @@ def process_audio_stream(read_chunk, capture_sr: int, speaker: str):
             last_text = ""
             if rms_val < thresh:
                 noise_floor = 0.92 * noise_floor + 0.08 * min(rms_val, 0.01)
-            preroll.append(chunk_16k.copy())
+            preroll.clear()
+            continue
+
+        if conversation_detector.observe(speaker, rms_val >= thresh, True) == "end":
+            handle_call_end()
             continue
 
         if rms_val >= thresh:
@@ -648,7 +647,7 @@ async def run_server(device=None):
             thread.start()
 
         print(f"Linux Transcriber WebSocket running on ws://{WS_HOST}:{WS_PORT} (UDP hook :{UDP_PORT})")
-        print("Auto-starting after speech is detected on both sides within 10 seconds.")
+        print("Waiting for an explicit softphone or UI call-start event.")
         try:
             await asyncio.Future()
         finally:

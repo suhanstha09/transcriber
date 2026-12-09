@@ -1,0 +1,11 @@
+﻿==================================================
+NEPAL POLICE CONTROL ROOM - CALL TRANSCRIPT
+Date/Time : 2026-12-09 15:04:09
+Caller ID : Auto-detected
+Incident  : General Inquiry / Unclassified [NORMAL]
+Dispatch  : Police Control (100)
+==================================================
+
+[15:04:10] CALLER: ह लन्छ
+[15:04:13] CALLER: स
+[15:04:36] CALLER: बाजलो काजले कालेलो

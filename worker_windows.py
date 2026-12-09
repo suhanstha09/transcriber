@@ -5,8 +5,8 @@ and Nepal Police incident classification as worker_linux.py, adapted for
 Windows 10/11 with pyaudiowpatch for WASAPI Loopback capture.
 
 Binds WebSocket 127.0.0.1:8766, UDP hook listener 127.0.0.1:8767.
-Automatically starts after microphone and system-output speech are detected
-within 10 seconds, and stops after 15 seconds without detected speech.
+Starts transcription only after an explicit softphone or UI call-start event,
+and stops after 15 seconds without detected speech.
 Uses the same INCIDENT_RULES / CallIncidentTracker from incident_classifier.py
 and the same clean_transcript() from nepali_normalizer.py.
 """
@@ -370,11 +370,6 @@ def audio_capture_loop(device=None, speaker="CALLER"):
 
                 rms_val = float(np.sqrt(np.mean(chunk_16k ** 2)))
                 thresh = max(0.0065, noise_floor * 2.2)
-                action = conversation_detector.observe(spk_label, rms_val >= thresh, is_transcribing)
-                if action == "start":
-                    handle_call_start("Auto-detected")
-                elif action == "end":
-                    handle_call_end()
 
                 if not is_transcribing:
                     if speech_buf.size >= 4000:
@@ -385,7 +380,11 @@ def audio_capture_loop(device=None, speaker="CALLER"):
                     last_text = ""
                     if rms_val < thresh:
                         noise_floor = 0.92 * noise_floor + 0.08 * min(rms_val, 0.01)
-                    preroll.append(chunk_16k.copy())
+                    preroll.clear()
+                    continue
+
+                if conversation_detector.observe(spk_label, rms_val >= thresh, True) == "end":
+                    handle_call_end()
                     continue
 
                 if rms_val >= thresh:
@@ -590,7 +589,7 @@ async def run_server(device=None):
 
     async with serve(ws_handler, WS_HOST, WS_PORT):
         print(f"Windows Transcriber WebSocket running on ws://{WS_HOST}:{WS_PORT}")
-        print("Auto-starting after speech is detected on both sides within 10 seconds.")
+        print("Waiting for an explicit softphone or UI call-start event.")
         await asyncio.Future()
 
 
