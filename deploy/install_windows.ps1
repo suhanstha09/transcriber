@@ -31,6 +31,7 @@ Copy-Item -Path "$PWD\*" -Destination $INSTALL_DIR -Recurse -Force
 # Ensure critical files exist
 $required_files = @(
     "worker_windows.py",
+    "conversation_detector.py",
     "incident_classifier.py",
     "nepali_normalizer.py",
     "softphone_hook.py",

@@ -36,8 +36,11 @@
    - UDP hook listener: 127.0.0.1:8767
 
 5. OPERATION
-   - Click "New Call" or "Answer" in the web UI → triggers MicroSIP hook
-   - Softphone auto-answers/initiates; transcription starts immediately (pre-ring buffer captures first ~0.38s)
+   - The worker continuously monitors the default microphone and Windows playback (WASAPI loopback)
+   - Transcription starts automatically when speech is detected on both sides within 10 seconds
+   - Transcription ends after 15 seconds without detected speech on either side
+   - The web UI "Pick Up / Start Call" and "End Call" controls remain available for manual operation
+   - Playback monitoring includes audio from all apps routed to the default output device
    - Speaker indicators show CALLER/OPERATOR labels
    - Incident auto-classifies via keyword matching (8 Nepal Police categories)
    - Press "Save Note" for operator annotations

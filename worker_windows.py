@@ -5,6 +5,8 @@ and Nepal Police incident classification as worker_linux.py, adapted for
 Windows 10/11 with pyaudiowpatch for WASAPI Loopback capture.
 
 Binds WebSocket 127.0.0.1:8766, UDP hook listener 127.0.0.1:8767.
+Automatically starts after speech on both the microphone and system playback,
+and stops after 15 seconds without detected speech on either side.
 Uses the same INCIDENT_RULES / CallIncidentTracker from incident_classifier.py
 and the same clean_transcript() from nepali_normalizer.py.
 """
@@ -32,6 +34,7 @@ import websockets
 from rapidfuzz import fuzz
 from scipy.signal import resample_poly
 
+from conversation_detector import ConversationDetector
 from incident_classifier import CallIncidentTracker, INCIDENT_RULES
 from nepali_normalizer import clean_transcript
 
@@ -69,7 +72,7 @@ stop_event = threading.Event()
 call_state = "STANDBY"
 caller_id = "Unknown"
 call_started_at = None
-last_start_ts = 0.0
+conversation_detector = ConversationDetector()
 
 tracker = CallIncidentTracker()
 current_incident = {
@@ -83,6 +86,7 @@ current_incident = {
 current_txt_path = None
 transcript_lines: list[str] = []
 file_lock = threading.Lock()
+transcript_lock = threading.Lock()
 
 clients: set = set()
 ws_loop: asyncio.AbstractEventLoop | None = None
@@ -151,7 +155,9 @@ def write_txt_file(sync_ui: bool = True):
             stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
             safe_cid = "".join(c for c in caller_id if c.isalnum() or c in ("-", "_")) or "Unknown"
             current_txt_path = TRANSCRIPTS_DIR / f"Call_{stamp}_{safe_cid}.txt"
-        content = build_txt_content()
+        with transcript_lock:
+            content = build_txt_content()
+            incident = current_incident.copy()
         with open(current_txt_path, "w", encoding="utf-8-sig") as f:
             f.write(content)
             f.flush()
@@ -160,7 +166,7 @@ def write_txt_file(sync_ui: bool = True):
             "type": "file_sync",
             "filename": current_txt_path.name,
             "content": content,
-            "incident": current_incident,
+            "incident": incident,
         })
 
 
@@ -177,26 +183,26 @@ def handle_incoming(cid: str):
 
 
 def handle_call_start(cid: str = ""):
-    global is_transcribing, call_state, caller_id, call_started_at, last_start_ts
+    global is_transcribing, call_state, caller_id, call_started_at
     global current_incident, current_txt_path, transcript_lines
 
-    now = time.time()
     clean_cid = (cid or "").strip() or caller_id or "Unknown"
 
-    # Idempotent guard if both answer & start hooks fire within 3 seconds
-    if is_transcribing and (now - last_start_ts) < 3.0 and clean_cid == caller_id:
+    if is_transcribing:
         return
 
-    last_start_ts = now
     caller_id = clean_cid
     call_started_at = datetime.now()
     call_state = "IN_CALL"
     is_transcribing = True
+    conversation_detector.session_started()
 
-    tracker.reset()
-    current_incident = tracker.update("")
-    transcript_lines = []
-    current_txt_path = None
+    with file_lock:
+        with transcript_lock:
+            tracker.reset()
+            current_incident = tracker.update("")
+            transcript_lines = []
+            current_txt_path = None
     write_txt_file(sync_ui=False)
 
     broadcast({
@@ -212,6 +218,7 @@ def handle_call_end(cid: str = ""):
     global is_transcribing, call_state
     is_transcribing = False
     call_state = "ENDED"
+    conversation_detector.session_ended()
     write_txt_file(sync_ui=True)
     broadcast({
         "type": "call_state",
@@ -306,9 +313,11 @@ def audio_capture_loop(device=None, speaker="CALLER"):
             text, lang = decode_audio(buf)
             if not text:
                 return
-            current_incident = tracker.update(text)
             ts = datetime.now().strftime("%H:%M:%S")
-            transcript_lines.append(f"[{ts}] {spk_label}: {text}")
+            with transcript_lock:
+                current_incident = tracker.update(text)
+                incident = current_incident.copy()
+                transcript_lines.append(f"[{ts}] {spk_label}: {text}")
             write_txt_file(sync_ui=True)
             broadcast({
                 "type": "final",
@@ -316,7 +325,7 @@ def audio_capture_loop(device=None, speaker="CALLER"):
                 "lang": lang,
                 "time": ts,
                 "text": text,
-                "incident": current_incident,
+                "incident": incident,
             })
 
         try:
@@ -343,6 +352,14 @@ def audio_capture_loop(device=None, speaker="CALLER"):
                 if len(chunk_16k) == 0:
                     continue
 
+                rms_val = float(np.sqrt(np.mean(chunk_16k ** 2)))
+                thresh = max(0.0065, noise_floor * 2.2)
+                action = conversation_detector.observe(spk_label, rms_val >= thresh, is_transcribing)
+                if action == "start":
+                    handle_call_start("Auto-detected")
+                elif action == "end":
+                    handle_call_end()
+
                 if not is_transcribing:
                     if speech_buf.size >= 4000:
                         commit_buffer(speech_buf)
@@ -350,11 +367,10 @@ def audio_capture_loop(device=None, speaker="CALLER"):
                     silence_samples = 0
                     last_partial_samples = 0
                     last_text = ""
+                    if rms_val < thresh:
+                        noise_floor = 0.92 * noise_floor + 0.08 * min(rms_val, 0.01)
                     preroll.append(chunk_16k.copy())
                     continue
-
-                rms_val = float(np.sqrt(np.mean(chunk_16k ** 2)))
-                thresh = max(0.0065, noise_floor * 2.2)
 
                 if rms_val >= thresh:
                     if len(speech_buf) == 0 and preroll:
@@ -457,7 +473,7 @@ def linphone_monitor_loop():
             # Simple hook simulation: if MicrosIP is running and we're not in a call,
             # assume incoming; if in a call, assume ended after a delay.
             # In production, proper Windows hook configuration would be used.
-            if running and not is_transcribing:
+            if running and call_state == "STANDBY":
                 handle_incoming(caller_id)
             elif is_transcribing and not running:
                 handle_call_end(caller_id)
@@ -516,22 +532,24 @@ async def ws_handler(websocket, path=None):
                 code = data.get("code", "")
                 if code in INCIDENT_RULES:
                     rule = INCIDENT_RULES[code]
-                    current_incident = {
-                        "code": code,
-                        "label": rule["label"],
-                        "dispatch": rule["dispatch"],
-                        "priority": rule["priority"],
-                        "confidence": 1.0,
-                    }
+                    with transcript_lock:
+                        current_incident = {
+                            "code": code,
+                            "label": rule["label"],
+                            "dispatch": rule["dispatch"],
+                            "priority": rule["priority"],
+                            "confidence": 1.0,
+                        }
                     write_txt_file(sync_ui=True)
                 elif code == "GENERAL_INQUIRY":
-                    current_incident = {
-                        "code": "GENERAL_INQUIRY",
-                        "label": "General Inquiry / Unclassified",
-                        "dispatch": "Police Control (100)",
-                        "priority": "NORMAL",
-                        "confidence": 1.0,
-                    }
+                    with transcript_lock:
+                        current_incident = {
+                            "code": "GENERAL_INQUIRY",
+                            "label": "General Inquiry / Unclassified",
+                            "dispatch": "Police Control (100)",
+                            "priority": "NORMAL",
+                            "confidence": 1.0,
+                        }
                     write_txt_file(sync_ui=True)
             elif action == "save_note":
                 content = data.get("content", "")
@@ -539,7 +557,8 @@ async def ws_handler(websocket, path=None):
                     continue
                 TRANSCRIPTS_DIR.mkdir(parents=True, exist_ok=True)
                 with file_lock:
-                    transcript_lines[:] = extract_transcript_lines(content)
+                    with transcript_lock:
+                        transcript_lines[:] = extract_transcript_lines(content)
                     if current_txt_path is None:
                         stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
                         current_txt_path = TRANSCRIPTS_DIR / f"Call_{stamp}_Manual.txt"
@@ -562,7 +581,7 @@ async def run_server(device=None):
 
     async with websockets.serve(ws_handler, WS_HOST, WS_PORT):
         print(f"Windows Transcriber WebSocket running on ws://{WS_HOST}:{WS_PORT}")
-        print("Open web/index.html in your browser and click 'Start / New Call'.")
+        print("Listening for speech on both microphone and system playback to start transcription automatically.")
         await asyncio.Future()
 
 
