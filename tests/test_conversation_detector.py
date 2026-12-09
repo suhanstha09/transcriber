@@ -10,21 +10,21 @@ class ConversationDetectorTests(unittest.TestCase):
         detector = ConversationDetector()
 
         monotonic.return_value = 10.0
-        self.assertIsNone(detector.observe("CALLER", True, False))
-        self.assertIsNone(detector.observe("CALLER", True, False))
+        self.assertIsNone(detector.observe("OPERATOR", True, False))
+        self.assertIsNone(detector.observe("OPERATOR", True, False))
 
         monotonic.return_value = 14.0
-        self.assertEqual(detector.observe("OPERATOR", True, False), "start")
+        self.assertEqual(detector.observe("CALLER", True, False), "start")
 
     @patch("conversation_detector.time.monotonic")
     def test_does_not_start_when_first_side_is_outside_window(self, monotonic):
         detector = ConversationDetector()
 
         monotonic.return_value = 10.0
-        self.assertIsNone(detector.observe("CALLER", True, False))
+        self.assertIsNone(detector.observe("OPERATOR", True, False))
 
         monotonic.return_value = 20.1
-        self.assertIsNone(detector.observe("OPERATOR", True, False))
+        self.assertIsNone(detector.observe("CALLER", True, False))
 
     @patch("conversation_detector.time.monotonic")
     def test_ends_after_fifteen_seconds_without_speech(self, monotonic):

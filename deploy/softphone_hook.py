@@ -39,12 +39,12 @@ def send_via_udp(event_dict):
 # ──────────────────────────────────────────────────────────────────────
 def send_via_ws(event_dict):
     """Send a JSON packet via WebSocket to the worker."""
-    import websockets
     import asyncio
+    from websockets.legacy.client import connect
 
     async def _send():
         try:
-            async with websockets.connect(WORKER_WS) as ws:
+            async with connect(WORKER_WS) as ws:
                 await ws.send(json.dumps(event_dict))
         except Exception as e:
             print(f"[WS] Fallback send failed: {e}", file=sys.stderr)

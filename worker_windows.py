@@ -5,14 +5,15 @@ and Nepal Police incident classification as worker_linux.py, adapted for
 Windows 10/11 with pyaudiowpatch for WASAPI Loopback capture.
 
 Binds WebSocket 127.0.0.1:8766, UDP hook listener 127.0.0.1:8767.
-Automatically starts after speech on both the microphone and system playback,
-and stops after 15 seconds without detected speech on either side.
+Automatically starts after microphone and system-output speech are detected
+within 10 seconds, and stops after 15 seconds without detected speech.
 Uses the same INCIDENT_RULES / CallIncidentTracker from incident_classifier.py
 and the same clean_transcript() from nepali_normalizer.py.
 """
 
 import argparse
 import asyncio
+import importlib
 import json
 import math
 import os
@@ -26,17 +27,25 @@ import unicodedata
 from datetime import datetime
 from collections import deque
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import sherpa_onnx
-import pyaudiowpatch as pwa
-import websockets
+from websockets.legacy.server import serve
 from rapidfuzz import fuzz
 from scipy.signal import resample_poly
 
 from conversation_detector import ConversationDetector
 from incident_classifier import CallIncidentTracker, INCIDENT_RULES
 from nepali_normalizer import clean_transcript
+
+pwa: Any = None
+try:
+    # Load dynamically so environments without the Windows-only package can
+    # still import this module and report a useful error when capture is used.
+    pwa = importlib.import_module("pyaudiowpatch")
+except ImportError:
+    pwa = None
 
 BASE_DIR = Path(__file__).resolve().parent
 TRANSCRIPTS_DIR = Path(os.getenv("USERPROFILE", Path.home())) / "Desktop" / "CallTranscripts"
@@ -272,6 +281,13 @@ def decode_audio(audio_16k: np.ndarray) -> tuple[str, str]:
 
 
 def audio_capture_loop(device=None, speaker="CALLER"):
+    if pwa is None:
+        print(
+            "[Windows] Missing dependency: install it with `python -m pip install pyaudiowpatch`.",
+            file=sys.stderr,
+        )
+        return
+
     global current_incident
     SR = 16000
     SILENCE_COMMIT_SAMPLES = int(SR * 1.2)
@@ -457,26 +473,19 @@ def udp_hook_listener():
 # ──────────────────────────────────────────────────────────────────────
 
 def linphone_monitor_loop():
-    # On Windows we monitor for microsip.exe via psutil
+    # Report the Linphone Desktop process without treating it as an active call.
     while True:
         try:
             import psutil
             running = any(
-                (process.info.get("name") or "").lower() == "microsip.exe"
+                Path(process.info.get("name") or "").stem.lower() == "linphone"
                 for process in psutil.process_iter(["name"])
             )
             broadcast({
                 "type": "microsip_status",
-                "client": "MicroSIP",
+                "client": "Linphone",
                 "running": running,
             })
-            # Simple hook simulation: if MicrosIP is running and we're not in a call,
-            # assume incoming; if in a call, assume ended after a delay.
-            # In production, proper Windows hook configuration would be used.
-            if running and call_state == "STANDBY":
-                handle_incoming(caller_id)
-            elif is_transcribing and not running:
-                handle_call_end(caller_id)
         except Exception:
             pass
         import time
@@ -579,9 +588,9 @@ async def run_server(device=None):
     threading.Thread(target=linphone_monitor_loop, daemon=True).start()
     threading.Thread(target=audio_capture_loop, args=(device, "CALLER"), daemon=True).start()
 
-    async with websockets.serve(ws_handler, WS_HOST, WS_PORT):
+    async with serve(ws_handler, WS_HOST, WS_PORT):
         print(f"Windows Transcriber WebSocket running on ws://{WS_HOST}:{WS_PORT}")
-        print("Listening for speech on both microphone and system playback to start transcription automatically.")
+        print("Auto-starting after speech is detected on both sides within 10 seconds.")
         await asyncio.Future()
 
 

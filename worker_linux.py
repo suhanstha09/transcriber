@@ -4,8 +4,8 @@ Local Linux WebSocket & UDP worker for real-time Nepali/Hindi call transcription
 and Nepal Police incident classification using sherpa-onnx (no LLMs, no PyTorch, no cloud APIs).
 
 Features:
-  * Automatic start when both microphone and system-output speech are detected within 10 seconds
-  * Automatic stop after 15 seconds without detected speech on either side
+  * Automatically starts after microphone and system-output speech are detected within 10 seconds
+  * Stops after 15 seconds without detected speech on either side
   * 16 kHz mono float32 audio from the microphone and PulseAudio/PipeWire monitor
   * Two sherpa-onnx OfflineRecognizers (Nepali + Hindi) via from_nemo_ctc
   * Standby / Ringing / In-Call / Ended state machine
@@ -37,7 +37,9 @@ from pathlib import Path
 import numpy as np
 import sherpa_onnx
 import sounddevice as sd
-import websockets
+from websockets.exceptions import ConnectionClosed
+from websockets.exceptions import ConnectionClosed
+from websockets.legacy.server import serve
 from rapidfuzz import fuzz
 from scipy.signal import resample_poly
 
@@ -626,7 +628,7 @@ async def ws_handler(websocket, path=None):
                 elif action in ("open_notepad", "open_txt"):
                     if current_txt_path and current_txt_path.exists():
                         subprocess.Popen(["xdg-open", str(current_txt_path)])
-        except websockets.exceptions.ConnectionClosed:
+        except ConnectionClosed:
             pass
     finally:
         clients.discard(websocket)
@@ -635,7 +637,7 @@ async def ws_handler(websocket, path=None):
 async def run_server(device=None):
     global ws_loop
     ws_loop = asyncio.get_running_loop()
-    async with websockets.serve(ws_handler, WS_HOST, WS_PORT):
+    async with serve(ws_handler, WS_HOST, WS_PORT):
         threading.Thread(target=udp_hook_listener, daemon=True).start()
         threading.Thread(target=linphone_monitor_loop, daemon=True).start()
         capture_threads = [
@@ -646,7 +648,7 @@ async def run_server(device=None):
             thread.start()
 
         print(f"Linux Transcriber WebSocket running on ws://{WS_HOST}:{WS_PORT} (UDP hook :{UDP_PORT})")
-        print("Listening for speech on both microphone and system playback to start transcription automatically.")
+        print("Auto-starting after speech is detected on both sides within 10 seconds.")
         try:
             await asyncio.Future()
         finally:

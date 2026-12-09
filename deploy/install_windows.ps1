@@ -1,8 +1,7 @@
 #!/usr/bin/env pwsh
 # Windows Call Transcriber Installation Script
-# Sets up C:\CallTranscriber\venv, installs requirements, configures
-# MicroSIP integration, adds StartTranscriber.vbs to Windows Startup,
-# and launches the worker.
+# Sets up C:\CallTranscriber\venv, installs requirements, adds
+# StartTranscriber.vbs to Windows Startup, and launches the worker.
 
 Write-Host "=== Nepal Police Call Transcriber - Windows Installer ===" -ForegroundColor Cyan
 
@@ -34,7 +33,6 @@ $required_files = @(
     "conversation_detector.py",
     "incident_classifier.py",
     "nepali_normalizer.py",
-    "softphone_hook.py",
     "requirements-windows.txt",
     "setup_models.py"
 )
@@ -55,69 +53,14 @@ if (Test-Path $wheels_dir) {
     & $venv_pip install -r "$PWD\requirements-windows.txt"
 }
 
-# ── 5. Locate MicroSIP ini and inject softphone hook commands ────────
-Write-Host "Configuring MicroSIP integration..." -ForegroundColor Cyan
-
-$microsip_ini_paths = @(
-    Join-Path $env:APPDATA "MicroSIP\microsip.ini"
-    "C:\Program Files\MicroSIP\microsip.ini"
-    "C:\Program Files (x86)\MicroSIP\microsip.ini"
-)
-
-$microsip_ini = $microsip_ini_paths | Where-Object { Test-Path $_ } | Select-Object -First 1
-
-if ($microsip_ini) {
-    Write-Host "Found MicroSIP ini: $microsip_ini" -ForegroundColor Green
-    $ini_content = Get-Content -Path $microsip_ini -Raw
-
-    $cmd_mappings = @(
-        'cmdIncomingCall="C:\CallTranscriber\deploy\softphone_hook.py" incoming',
-        'cmdCallAnswer="C:\CallTranscriber\deploy\softphone_hook.py" call_start',
-        'cmdCallStart="C:\CallTranscriber\deploy\softphone_hook.py" call_start',
-        'cmdCallEnd="C:\CallTranscriber\deploy\softphone_hook.py" call_end'
-    )
-    $commandsSection = [regex]::Match($ini_content, '(?im)^\[Commands\]\s*$')
-    if (-not $commandsSection.Success) {
-        $ini_content = $ini_content.TrimEnd() + "`r`n`r`n[Commands]`r`n" +
-            (($cmd_mappings -join "`r`n") + "`r`n")
-        Write-Host "  Added [Commands] section with softphone hooks" -ForegroundColor Green
-    } else {
-        $sectionBodyStart = $commandsSection.Index + $commandsSection.Length
-        $remainingIni = $ini_content.Substring($sectionBodyStart)
-        $nextSection = [regex]::Match($remainingIni, '(?im)^\[.+\]\s*$')
-        $sectionBodyLength = if ($nextSection.Success) { $nextSection.Index } else { $remainingIni.Length }
-        $sectionBody = $remainingIni.Substring(0, $sectionBodyLength)
-        $missingMappings = @()
-        foreach ($mapping in $cmd_mappings) {
-            $key = $mapping.Split('=', 2)[0]
-            if ($sectionBody -notmatch "(?im)^\s*$([regex]::Escape($key))\s*=") {
-                $missingMappings += $mapping
-            } else {
-                Write-Host "  $key already present in [Commands]" -ForegroundColor Yellow
-            }
-        }
-        if ($missingMappings.Count -gt 0) {
-            $insertAt = $sectionBodyStart + $sectionBodyLength
-            $ini_content = $ini_content.Insert(
-                $insertAt,
-                "`r`n" + (($missingMappings -join "`r`n") + "`r`n")
-            )
-            Write-Host "  Added missing softphone hooks to [Commands]" -ForegroundColor Green
-        }
-    }
-    Set-Content -Path $microsip_ini -Value $ini_content
-} else {
-    Write-Host "WARNING: Could not locate microsip.ini - manual MicroSIP config required" -ForegroundColor Red
-}
-
-# ── 6. Copy StartTranscriber.vbs to Windows Startup ────────────────
+# ── 5. Copy StartTranscriber.vbs to Windows Startup ────────────────
 $startup_dir = [Environment]::GetFolderPath("Startup")
 $vbs_dest = Join-Path $startup_dir "StartTranscriber.vbs"
 
 Copy-Item -Path "$PWD\deploy\StartTranscriber.vbs" -Destination $vbs_dest -Force
 Write-Host "Added StartTranscriber.vbs to Windows Startup" -ForegroundColor Green
 
-# ── 7. Launch the worker silently ──────────────────────────────────
+# ── 6. Launch the worker silently ──────────────────────────────────
 Write-Host "Launching transcriber worker..." -ForegroundColor Cyan
 Start-Process -FilePath $venv_python `
     -ArgumentList "`"$INSTALL_DIR\worker_windows.py`"" `
