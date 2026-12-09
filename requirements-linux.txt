@@ -1,6 +1,7 @@
 sherpa-onnx
 sounddevice
 numpy
+scipy
 websockets
 rapidfuzz
 huggingface_hub

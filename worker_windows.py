@@ -30,6 +30,7 @@ import sherpa_onnx
 import pyaudiowpatch as pwa
 import websockets
 from rapidfuzz import fuzz
+from scipy.signal import resample_poly
 
 from incident_classifier import CallIncidentTracker, INCIDENT_RULES
 from nepali_normalizer import clean_transcript
@@ -227,12 +228,13 @@ def handle_call_end(cid: str = ""):
 def resample_to_16k(audio: np.ndarray, orig_sr: int) -> np.ndarray:
     if orig_sr == 16000 or len(audio) == 0:
         return audio.astype(np.float32, copy=False)
-    target_len = int(round(len(audio) * 16000.0 / orig_sr))
-    if target_len <= 0:
-        return np.zeros(0, dtype=np.float32)
-    x_old = np.linspace(0.0, 1.0, num=len(audio), endpoint=False)
-    x_new = np.linspace(0.0, 1.0, num=target_len, endpoint=False)
-    return np.interp(x_new, x_old, audio).astype(np.float32)
+    divisor = math.gcd(orig_sr, 16000)
+    return resample_poly(
+        audio,
+        up=16000 // divisor,
+        down=orig_sr // divisor,
+        padtype="line",
+    ).astype(np.float32, copy=False)
 
 
 def normalize_audio(audio_16k: np.ndarray) -> np.ndarray:
@@ -265,9 +267,9 @@ def decode_audio(audio_16k: np.ndarray) -> tuple[str, str]:
 def audio_capture_loop(device=None, speaker="CALLER"):
     global current_incident
     SR = 16000
-    SILENCE_COMMIT_SAMPLES = int(SR * 0.75)
-    PARTIAL_STEP_SAMPLES = int(SR * 0.45)
-    MAX_UTTERANCE_SAMPLES = int(SR * 10.0)
+    SILENCE_COMMIT_SAMPLES = int(SR * 1.2)
+    PARTIAL_STEP_SAMPLES = int(SR * 0.9)
+    MAX_UTTERANCE_SAMPLES = int(SR * 20.0)
 
     pa = pwa.PyAudio()
     try:

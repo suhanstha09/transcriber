@@ -1,6 +1,7 @@
 sherpa-onnx
 pyaudiowpatch
 numpy
+scipy
 websockets
 rapidfuzz
 psutil

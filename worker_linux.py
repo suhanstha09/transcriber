@@ -36,6 +36,7 @@ import sherpa_onnx
 import sounddevice as sd
 import websockets
 from rapidfuzz import fuzz
+from scipy.signal import resample_poly
 
 from incident_classifier import CallIncidentTracker, INCIDENT_RULES
 from nepali_normalizer import clean_transcript
@@ -93,11 +94,10 @@ ws_loop: asyncio.AbstractEventLoop | None = None
 # Ring buffer: ~0.38s of pre-speech audio captured before rms >= 0.005 triggers
 PRE_RING_BUF_CHUNKS = 6  # 6 chunks @ ~64ms each = ~0.38s
 
-# Silence commit threshold: extended from 0.35s to 0.75s so multi-clause Nepali sentences
-# aren't chopped prematurely. Partial step at 0.45s for live interim updates.
-SILENCE_COMMIT_SAMPLES = int(16000 * 0.75)   # 1200 samples ≈ 0.75s
-PARTIAL_STEP_SAMPLES = int(16000 * 0.45)    # 720 samples ≈ 0.45s
-MAX_UTTERANCE_SAMPLES = int(16000 * 10.0)   # 160000 samples ≈ 10.0s
+# Allow natural pauses in long sentences and avoid forcing short utterance boundaries.
+SILENCE_COMMIT_SAMPLES = int(16000 * 1.2)   # 1.2s
+PARTIAL_STEP_SAMPLES = int(16000 * 0.9)     # 0.9s
+MAX_UTTERANCE_SAMPLES = int(16000 * 20.0)   # 20.0s
 
 # Audio normalization: peak amplitude scale + trailing-zero padding
 PEAK_NORMALIZATION = 0.75
@@ -254,12 +254,13 @@ def normalize_audio(audio_16k: np.ndarray) -> np.ndarray:
 def resample_to_16k(audio: np.ndarray, orig_sr: int) -> np.ndarray:
     if orig_sr == 16000 or len(audio) == 0:
         return audio.astype(np.float32, copy=False)
-    target_len = int(round(len(audio) * 16000.0 / orig_sr))
-    if target_len <= 0:
-        return np.zeros(0, dtype=np.float32)
-    x_old = np.linspace(0.0, 1.0, num=len(audio), endpoint=False)
-    x_new = np.linspace(0.0, 1.0, num=target_len, endpoint=False)
-    return np.interp(x_new, x_old, audio).astype(np.float32)
+    divisor = math.gcd(orig_sr, 16000)
+    return resample_poly(
+        audio,
+        up=16000 // divisor,
+        down=orig_sr // divisor,
+        padtype="line",
+    ).astype(np.float32, copy=False)
 
 
 def decode_audio(audio_16k: np.ndarray) -> tuple[str, str]:
@@ -277,6 +278,20 @@ def decode_audio(audio_16k: np.ndarray) -> tuple[str, str]:
         if not stripped or (len(stripped) == 1 and len(audio_16k) < 9600):
             return "", lang
         return text, lang
+
+
+def list_audio_input_devices():
+    print("Available audio input devices:")
+    found = False
+    for index, device_info in enumerate(sd.query_devices()):
+        if device_info["max_input_channels"] > 0:
+            print(
+                f"  {index}: {device_info['name']} "
+                f"({device_info['max_input_channels']} input channels)"
+            )
+            found = True
+    if not found:
+        print("  No input devices found.")
 
 
 def audio_capture_loop(device=None, speaker="CALLER"):
@@ -377,6 +392,15 @@ def audio_capture_loop(device=None, speaker="CALLER"):
                 last_partial_samples = 0
                 last_text = ""
                 commit_buffer(to_decode)
+
+
+def audio_capture_worker(device=None, speaker="CALLER"):
+    try:
+        audio_capture_loop(device, speaker)
+    except sd.PortAudioError as exc:
+        print(f"[Audio] Could not open input device {device!r}: {exc}", file=sys.stderr)
+        list_audio_input_devices()
+
 
 # ──────────────────────────────────────────────────────────────────────
 # UDP hook listener
@@ -528,7 +552,7 @@ async def run_server(device=None):
     ws_loop = asyncio.get_running_loop()
     threading.Thread(target=udp_hook_listener, daemon=True).start()
     threading.Thread(target=linphone_monitor_loop, daemon=True).start()
-    threading.Thread(target=audio_capture_loop, args=(device, "CALLER"), daemon=True).start()
+    threading.Thread(target=audio_capture_worker, args=(device, "CALLER"), daemon=True).start()
 
     async with websockets.serve(ws_handler, WS_HOST, WS_PORT):
         print(f"Linux Transcriber WebSocket running on ws://{WS_HOST}:{WS_PORT} (UDP hook :{UDP_PORT})")
@@ -545,7 +569,12 @@ def main():
 
     parser = argparse.ArgumentParser(description="Nepal Police Linux Call Transcriber Worker")
     parser.add_argument("--device", type=int, default=None, help="Audio input device index (sounddevice)")
+    parser.add_argument("--list-devices", action="store_true", help="List audio input devices and exit")
     args = parser.parse_args()
+
+    if args.list_devices:
+        list_audio_input_devices()
+        return
 
     init_recognizers()
     asyncio.run(run_server(device=args.device))

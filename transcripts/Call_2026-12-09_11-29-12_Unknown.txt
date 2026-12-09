@@ -25,3 +25,5 @@ Dispatch  : Traffic Police (103) / Ambulance (102)
 [11:30:58] CALLER: केही पनि कुरा
 [11:31:01] CALLER: तनलाई शबमा खोलर मछ
 [11:31:03] CALLER: एक
+[11:31:16] CALLER: बाँसको
+[11:31:17] CALLER: ट्रान्सग्राइबर छ
