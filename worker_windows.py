@@ -213,16 +213,188 @@ def handle_call_end(cid: str = ""):
 # Audio normalization helper (shared with Linux worker)
 # ──────────────────────────────────────────────────────────────────────
 
+def resample_to_16k(audio: np.ndarray, orig_sr: int) -> np.ndarray:
+    if orig_sr == 16000 or len(audio) == 0:
+        return audio.astype(np.float32, copy=False)
+    target_len = int(round(len(audio) * 16000.0 / orig_sr))
+    if target_len <= 0:
+        return np.zeros(0, dtype=np.float32)
+    x_old = np.linspace(0.0, 1.0, num=len(audio), endpoint=False)
+    x_new = np.linspace(0.0, 1.0, num=target_len, endpoint=False)
+    return np.interp(x_new, x_old, audio).astype(np.float32)
+
+
 def normalize_audio(audio_16k: np.ndarray) -> np.ndarray:
-    if np.max(np.abs(audio_16k)) == 0:
-        return np.pad(audio_16k, (0, 2400), mode="constant")
-    audio_16k = audio_16k / np.max(np.abs(audio_16k)) * 0.75
+    audio_16k = audio_16k - float(np.mean(audio_16k))
+    peak = float(np.max(np.abs(audio_16k)))
+    if peak > 0.015:
+        gain = min(3.0, 0.55 / peak)
+        if gain > 1.0:
+            audio_16k = audio_16k * gain
     return np.pad(audio_16k, (0, 2400), mode="constant")
 
 
-# ──────────────────────────────────────────────────────────────────────
-# Audio decoding helper (shared with Linux worker)
-# ──────────────────────────────────────────────────────────────────────
+def decode_audio(audio_16k: np.ndarray) -> tuple[str, str]:
+    if len(audio_16k) < 4000:
+        return "", active_lang
+    audio_norm = normalize_audio(audio_16k)
+    with rec_lock:
+        lang = active_lang
+        rec = recognizers[lang]
+        stream = rec.create_stream()
+        stream.accept_waveform(16000, audio_norm)
+        rec.decode_stream(stream)
+        text = clean_transcript(stream.result.text)
+        stripped = text.strip()
+        if not stripped or (len(stripped) == 1 and len(audio_16k) < 9600):
+            return "", lang
+        return text, lang
+
+
+def audio_capture_loop(device=None, speaker="CALLER"):
+    global current_incident
+    SR = 16000
+    SILENCE_COMMIT_SAMPLES = int(SR * 0.75)
+    PARTIAL_STEP_SAMPLES = int(SR * 0.45)
+    MAX_UTTERANCE_SAMPLES = int(SR * 10.0)
+
+    pa = pwa.PyAudio()
+    try:
+        wasapi_info = pa.get_host_api_info_by_type(pwa.paWASAPI)
+        default_speakers = pa.get_device_info_by_index(wasapi_info["defaultOutputDevice"])
+        loopback_dev = None
+        if not default_speakers.get("isLoopbackDevice", False):
+            for loopback in pa.get_loopback_device_info_generator():
+                if default_speakers["name"] in loopback["name"]:
+                    loopback_dev = loopback
+                    break
+        else:
+            loopback_dev = default_speakers
+        mic_dev = pa.get_device_info_by_index(wasapi_info["defaultInputDevice"])
+    except Exception as e:
+        print(f"[Windows] WASAPI device discovery error: {e}", file=sys.stderr)
+        pa.terminate()
+        return
+
+    def run_stream_worker(dev_info: dict, spk_label: str):
+        dev_sr = int(dev_info["defaultSampleRate"])
+        dev_ch = max(1, int(dev_info["maxInputChannels"]))
+        frames_per_buf = max(1024, int(dev_sr * 0.064))
+
+        preroll = deque(maxlen=6)
+        speech_buf = np.zeros(0, dtype=np.float32)
+        silence_samples = 0
+        last_partial_samples = 0
+        last_text = ""
+        noise_floor = 0.003
+
+        def commit_buffer(buf: np.ndarray):
+            global current_incident
+            text, lang = decode_audio(buf)
+            if not text:
+                return
+            current_incident = tracker.update(text)
+            ts = datetime.now().strftime("%H:%M:%S")
+            transcript_lines.append(f"[{ts}] {spk_label}: {text}")
+            write_txt_file(sync_ui=True)
+            broadcast({
+                "type": "final",
+                "speaker": spk_label,
+                "lang": lang,
+                "time": ts,
+                "text": text,
+                "incident": current_incident,
+            })
+
+        try:
+            stream = pa.open(
+                format=pwa.paFloat32,
+                channels=dev_ch,
+                rate=dev_sr,
+                input=True,
+                input_device_index=dev_info["index"],
+                frames_per_buffer=frames_per_buf,
+            )
+        except Exception as e:
+            print(f"[Windows] Failed to open {spk_label} ({dev_info.get('name')}): {e}", file=sys.stderr)
+            return
+
+        print(f"[Windows] {spk_label} stream active: {dev_info.get('name')} @ {dev_sr}Hz ({dev_ch}ch)")
+        try:
+            while not stop_event.is_set():
+                raw = stream.read(frames_per_buf, exception_on_overflow=False)
+                samples = np.frombuffer(raw, dtype=np.float32)
+                if dev_ch > 1:
+                    samples = samples.reshape(-1, dev_ch).mean(axis=1)
+                chunk_16k = resample_to_16k(samples, dev_sr)
+                if len(chunk_16k) == 0:
+                    continue
+
+                if not is_transcribing:
+                    speech_buf = np.zeros(0, dtype=np.float32)
+                    silence_samples = 0
+                    last_partial_samples = 0
+                    last_text = ""
+                    preroll.append(chunk_16k.copy())
+                    continue
+
+                rms_val = float(np.sqrt(np.mean(chunk_16k ** 2)))
+                thresh = max(0.0065, noise_floor * 2.2)
+
+                if rms_val >= thresh:
+                    if len(speech_buf) == 0 and preroll:
+                        speech_buf = np.concatenate(list(preroll) + [chunk_16k])
+                        preroll.clear()
+                    else:
+                        speech_buf = np.concatenate((speech_buf, chunk_16k))
+                    silence_samples = 0
+                elif len(speech_buf) > 0:
+                    speech_buf = np.concatenate((speech_buf, chunk_16k))
+                    silence_samples += len(chunk_16k)
+                else:
+                    noise_floor = 0.92 * noise_floor + 0.08 * min(rms_val, 0.01)
+                    preroll.append(chunk_16k.copy())
+
+                if len(speech_buf) == 0:
+                    continue
+
+                if len(speech_buf) - last_partial_samples >= PARTIAL_STEP_SAMPLES and len(speech_buf) >= int(SR * 0.5):
+                    last_partial_samples = len(speech_buf)
+                    text, lang = decode_audio(speech_buf)
+                    if text and text != last_text:
+                        last_text = text
+                        broadcast({
+                            "type": "interim",
+                            "speaker": spk_label,
+                            "lang": lang,
+                            "time": datetime.now().strftime("%H:%M:%S"),
+                            "text": text,
+                        })
+
+                if silence_samples >= SILENCE_COMMIT_SAMPLES or len(speech_buf) >= MAX_UTTERANCE_SAMPLES:
+                    to_decode = speech_buf
+                    speech_buf = np.zeros(0, dtype=np.float32)
+                    silence_samples = 0
+                    last_partial_samples = 0
+                    last_text = ""
+                    commit_buffer(to_decode)
+        finally:
+            stream.stop_stream()
+            stream.close()
+
+    threads = []
+    if loopback_dev is not None:
+        t_caller = threading.Thread(target=run_stream_worker, args=(loopback_dev, "CALLER"), daemon=True)
+        t_caller.start()
+        threads.append(t_caller)
+    if mic_dev is not None and globals().get("TWO_WAY", True):
+        t_op = threading.Thread(target=run_stream_worker, args=(mic_dev, "OPERATOR"), daemon=True)
+        t_op.start()
+        threads.append(t_op)
+
+    for t in threads:
+        t.join()
+    pa.terminate()
 
 def decode_audio(audio_16k: np.ndarray) -> tuple[str, str]:
     with rec_lock:
@@ -254,7 +426,9 @@ def audio_capture_loop(device=None, speaker="CALLER"):
 
     def commit_buffer(buf: np.ndarray):
         global current_incident
-        text = clean_transcript(buf.tobytes().decode("utf-8", errors="ignore")) if buf.size > 0 else ""
+        # Decode audio using sherpa-onnx recognizer, then normalize via Nepali normalizer
+        text, lang = decode_audio(buf) if buf.size > 0 else ("", "ne")
+        text = clean_transcript(text)
         if not text:
             return
         current_incident = tracker.update(text)
@@ -264,7 +438,7 @@ def audio_capture_loop(device=None, speaker="CALLER"):
         broadcast({
             "type": "final",
             "speaker": speaker,
-            "lang": "ne",
+            "lang": lang,
             "time": ts,
             "text": text,
             "incident": current_incident,
@@ -348,22 +522,14 @@ def audio_capture_loop(device=None, speaker="CALLER"):
                 rms_val = float(np.sqrt(np.mean(chunk_16k ** 2)))
 
                 if rms_val >= 0.005:
-                    # Speech detected — pre-pend ring buffer if not already capturing
-                    if not is_transcribing and not any(pre_ring_buf):
-                        pass  # Will start capturing below
-                    if is_transcribing or pre_ring_buf:
-                        pre_ring_buf.append(chunk_16k.copy())
-                        # Once ring buffer fills, shift into speech_buf
-                        if len(pre_ring_buf) >= PRE_RING_BUF_CHUNKS and not is_transcribing:
-                            pass  # Handled below
-                        if is_transcribing:
-                            speech_buf = np.concatenate((speech_buf, chunk_16k))
-                            silence_samples = 0
-                    elif not is_transcribing:
-                        if len(pre_ring_buf) < PRE_RING_BUF_CHUNKS:
-                            pre_ring_buf.append(chunk_16k.copy())
-                        if len(pre_ring_buf) >= PRE_RING_BUF_CHUNKS and not is_transcribing:
-                            # Pre-ring buffer full — start transcribing
+                    # Speech detected — capture into pre-ring buffer
+                    pre_ring_buf.append(chunk_16k.copy())
+
+                    # If not yet transcribing, check if pre-ring buffer is full
+                    if not is_transcribing:
+                        # Pre-ring buffer full — start transcribing
+                        if len(pre_ring_buf) >= PRE_RING_BUF_CHUNKS:
+                            # Merge pre-ring content into speech buffer
                             ring_concat = np.concatenate(list(pre_ring_buf))
                             speech_buf = np.concatenate((ring_concat, speech_buf))
                             is_transcribing = True
@@ -381,7 +547,6 @@ def audio_capture_loop(device=None, speaker="CALLER"):
                                 "filename": current_txt_path.name if current_txt_path else "",
                             })
                             write_txt_file(sync_ui=True)
-
                 elif len(pre_ring_buf) > 0 and not is_transcribing:
                     # Still in pre-ring mode, keep accumulating
                     pass

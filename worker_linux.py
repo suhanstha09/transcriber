@@ -231,23 +231,118 @@ def handle_call_end(cid: str = ""):
 # ──────────────────────────────────────────────────────────────────────
 
 def normalize_audio(audio_16k: np.ndarray) -> np.ndarray:
-    """
-    Normalize audio peak amplitude to PEAK_NORMALIZATION and pad
-    TRAILING_PAD_SAMPLES of trailing zeros so NeMo CTC finishes
-    final vowel matras cleanly.
-    """
-    if np.max(np.abs(audio_16k)) == 0:
-        # Pad anyway so stream ends cleanly
-        return np.pad(audio_16k, (0, TRAILING_PAD_SAMPLES), mode="constant")
-    # Peak normalize
-    audio_16k = audio_16k / np.max(np.abs(audio_16k)) * PEAK_NORMALIZATION
-    # Pad trailing zeros
+    audio_16k = audio_16k - float(np.mean(audio_16k))
+    peak = float(np.max(np.abs(audio_16k)))
+    if peak > 0.015:
+        gain = min(3.0, 0.55 / peak)
+        if gain > 1.0:
+            audio_16k = audio_16k * gain
     return np.pad(audio_16k, (0, TRAILING_PAD_SAMPLES), mode="constant")
 
 
-# ──────────────────────────────────────────────────────────────────────
-# Audio processing loop (upgraded per spec)
-# ──────────────────────────────────────────────────────────────────────
+def decode_audio(audio_16k: np.ndarray) -> tuple[str, str]:
+    if len(audio_16k) < 4000:
+        return "", active_lang
+    audio_norm = normalize_audio(audio_16k)
+    with rec_lock:
+        lang = active_lang
+        rec = recognizers[lang]
+        stream = rec.create_stream()
+        stream.accept_waveform(16000, audio_norm)
+        rec.decode_stream(stream)
+        text = clean_transcript(stream.result.text)
+        stripped = text.strip()
+        if not stripped or (len(stripped) == 1 and len(audio_16k) < 9600):
+            return "", lang
+        return text, lang
+
+
+def audio_capture_loop(device=None, speaker="CALLER"):
+    global current_incident
+    SR = 16000
+    preroll = deque(maxlen=PRE_RING_BUF_CHUNKS)
+    speech_buf = np.zeros(0, dtype=np.float32)
+    silence_samples = 0
+    last_partial_samples = 0
+    last_text = ""
+    noise_floor = 0.003
+
+    def commit_buffer(buf: np.ndarray):
+        global current_incident
+        text, lang = decode_audio(buf)
+        if not text:
+            return
+        current_incident = tracker.update(text)
+        ts = datetime.now().strftime("%H:%M:%S")
+        transcript_lines.append(f"[{ts}] {speaker}: {text}")
+        write_txt_file(sync_ui=True)
+        broadcast({
+            "type": "final",
+            "speaker": speaker,
+            "lang": lang,
+            "time": ts,
+            "text": text,
+            "incident": current_incident,
+        })
+
+    with sd.InputStream(samplerate=SR, channels=1, dtype="float32", device=device, blocksize=1024) as stream:
+        while not stop_event.is_set():
+            try:
+                chunk, _ = stream.read(1024)
+            except Exception as e:
+                if not stop_event.is_set():
+                    print(f"[Audio] Stream read error: {e}", file=sys.stderr)
+                break
+
+            chunk_16k = chunk[:, 0]
+            if not is_transcribing:
+                speech_buf = np.zeros(0, dtype=np.float32)
+                silence_samples = 0
+                last_partial_samples = 0
+                last_text = ""
+                preroll.append(chunk_16k.copy())
+                continue
+
+            rms_val = float(np.sqrt(np.mean(chunk_16k ** 2)))
+            thresh = max(0.0065, noise_floor * 2.2)
+
+            if rms_val >= thresh:
+                if len(speech_buf) == 0 and preroll:
+                    speech_buf = np.concatenate(list(preroll) + [chunk_16k])
+                    preroll.clear()
+                else:
+                    speech_buf = np.concatenate((speech_buf, chunk_16k))
+                silence_samples = 0
+            elif len(speech_buf) > 0:
+                speech_buf = np.concatenate((speech_buf, chunk_16k))
+                silence_samples += len(chunk_16k)
+            else:
+                noise_floor = 0.92 * noise_floor + 0.08 * min(rms_val, 0.01)
+                preroll.append(chunk_16k.copy())
+
+            if len(speech_buf) == 0:
+                continue
+
+            if len(speech_buf) - last_partial_samples >= PARTIAL_STEP_SAMPLES and len(speech_buf) >= int(SR * 0.5):
+                last_partial_samples = len(speech_buf)
+                text, lang = decode_audio(speech_buf)
+                if text and text != last_text:
+                    last_text = text
+                    broadcast({
+                        "type": "interim",
+                        "speaker": speaker,
+                        "lang": lang,
+                        "time": datetime.now().strftime("%H:%M:%S"),
+                        "text": text,
+                    })
+
+            if silence_samples >= SILENCE_COMMIT_SAMPLES or len(speech_buf) >= MAX_UTTERANCE_SAMPLES:
+                to_decode = speech_buf
+                speech_buf = np.zeros(0, dtype=np.float32)
+                silence_samples = 0
+                last_partial_samples = 0
+                last_text = ""
+                commit_buffer(to_decode)
 
 def audio_capture_loop(device=None, speaker="CALLER"):
     global is_transcribing, caller_id, current_incident, transcript_lines, current_txt_path, file_lock, ws_loop, clients
@@ -263,13 +358,13 @@ def audio_capture_loop(device=None, speaker="CALLER"):
     last_text = ""
 
     # Per-speech utterance tracking
-    utterance_start_samples = 0
     speech_start_time = None
 
     def commit_buffer(buf: np.ndarray):
         global current_incident
-        # Normalize via the new Nepali normalizer
-        text = clean_transcript(buf.tobytes().decode("utf-8", errors="ignore")) if buf.size > 0 else ""
+        # Decode audio using sherpa-onnx recognizer, then normalize via Nepali normalizer
+        text, lang = decode_audio(buf) if buf.size > 0 else ("", "ne")
+        text = clean_transcript(text)
         if not text:
             return
         current_incident = tracker.update(text)
@@ -279,7 +374,7 @@ def audio_capture_loop(device=None, speaker="CALLER"):
         broadcast({
             "type": "final",
             "speaker": speaker,
-            "lang": "ne" if tracker else "ne",
+            "lang": lang,
             "time": ts,
             "text": text,
             "incident": current_incident,
@@ -296,28 +391,16 @@ def audio_capture_loop(device=None, speaker="CALLER"):
             chunk_16k = chunk[:, 0]
             rms_val = float(np.sqrt(np.mean(chunk_16k ** 2)))
 
+            # Always capture audio: pre-ring buffer when silent, speech buf when transcribing
             if rms_val >= 0.005:
-                # Speech detected — pre-pend ring buffer if not already capturing
-                if not is_transcribing and not len(pre_ring_buf) > 0:
-                    # Start capturing into ring buffer
-                    pass
-                if is_transcribing or pre_ring_buf:
-                    pre_ring_buf.append(chunk_16k.copy())
-                    # Once ring buffer fills, shift into speech_buf
-                    if len(pre_ring_buf) >= PRE_RING_BUF_CHUNKS and not is_transcribing:
-                        # Already captured pre-speech; now merge into speech_buf
-                        pass
-                    if is_transcribing:
-                        speech_buf = np.concatenate((speech_buf, chunk_16k))
-                        silence_samples = 0
-                elif not is_transcribing:
-                    # Just accumulating pre-ring buffer
-                    if len(pre_ring_buf) < PRE_RING_BUF_CHUNKS:
-                        pre_ring_buf.append(chunk_16k.copy())
-                    # Check if we have enough to trigger start
+                # Speech detected — capture into pre-ring buffer
+                pre_ring_buf.append(chunk_16k.copy())
+
+                # If not yet transcribing, check if pre-ring buffer is full
+                if not is_transcribing:
+                    # Pre-ring buffer full — start transcribing
                     if len(pre_ring_buf) >= PRE_RING_BUF_CHUNKS:
-                        # Pre-ring buffer full — start transcribing
-                        # Prepend the ring buffer content to speech_buf
+                        # Merge pre-ring content into speech buffer
                         ring_concat = np.concatenate(list(pre_ring_buf))
                         speech_buf = np.concatenate((ring_concat, speech_buf))
                         is_transcribing = True
@@ -335,10 +418,16 @@ def audio_capture_loop(device=None, speaker="CALLER"):
                             "filename": current_txt_path.name if current_txt_path else "",
                         })
                         write_txt_file(sync_ui=True)
-
-            elif len(pre_ring_buf) > 0 and not is_transcribing:
-                # Still in pre-ring mode, keep accumulating
-                pass
+                else:
+                    # Already transcribing — append to speech buffer
+                    speech_buf = np.concatenate((speech_buf, chunk_16k))
+                    silence_samples = 0
+                    if speech_start_time is None:
+                        speech_start_time = time.time()
+            else:
+                # No speech detected — if transcribing, keep accumulating
+                if is_transcribing:
+                    speech_buf = np.concatenate((speech_buf, chunk_16k))
 
             # If currently transcribing, manage speech buffer
             if is_transcribing:
@@ -382,8 +471,7 @@ def audio_capture_loop(device=None, speaker="CALLER"):
                     last_text = ""
                     commit_buffer(to_decode)
 
-                # Also commit if we have enough speech and no new chunks arriving
-                # (Simplified: if buffer is large enough and time since last speech > 0.75s)
+                # Commit if 0.75s elapsed with speech present and buffer has content
                 elif speech_start_time and (time.time() - speech_start_time) > 0.75 and len(speech_buf) > int(SR * 0.3):
                     to_decode = speech_buf.copy()
                     speech_buf = np.zeros(0, dtype=np.float32)
@@ -478,70 +566,73 @@ def broadcast(payload: dict):
 async def ws_handler(websocket, path=None):
     global active_lang, current_incident, current_txt_path, current_txt_path
     clients.add(websocket)
-    await websocket.send(json.dumps({
-        "type": "call_state",
-        "state": call_state,
-        "caller_id": caller_id,
-        "filename": current_txt_path.name if current_txt_path else "",
-    }, ensure_ascii=False))
-    if current_txt_path and current_txt_path.exists():
-        with file_lock:
-            safe_text = current_txt_path.read_text(encoding="utf-8-sig", errors="replace")
-        await websocket.send(json.dumps({
-            "type": "file_sync",
-            "filename": current_txt_path.name,
-            "content": safe_text,
-            "incident": current_incident,
-        }, ensure_ascii=False))
-
     try:
-        async for message in websocket:
-            data = json.loads(message)
-            action = data.get("action")
-            if action == "set_lang" and data.get("lang") in recognizers:
-                active_lang = data["lang"]
-            elif action == "simulate_ringing":
-                handle_incoming(data.get("caller_id", "9847012345"))
-            elif action == "call_start":
-                handle_call_start(data.get("caller_id", "Unknown"))
-            elif action == "call_end":
-                handle_call_end()
-            elif action == "set_incident":
-                code = data.get("code", "")
-                if code in INCIDENT_RULES:
-                    rule = INCIDENT_RULES[code]
-                    current_incident = {
-                        "code": code,
-                        "label": rule["label"],
-                        "dispatch": rule["dispatch"],
-                        "priority": rule["priority"],
-                        "confidence": 1.0,
-                    }
-                    write_txt_file(sync_ui=True)
-                elif code == "GENERAL_INQUIRY":
-                    current_incident = {
-                        "code": "GENERAL_INQUIRY",
-                        "label": "General Inquiry / Unclassified",
-                        "dispatch": "Police Control (100)",
-                        "priority": "NORMAL",
-                        "confidence": 1.0,
-                    }
-                    write_txt_file(sync_ui=True)
-            elif action == "save_note":
-                content = data.get("content", "")
-                if not isinstance(content, str):
-                    continue
-                TRANSCRIPTS_DIR.mkdir(parents=True, exist_ok=True)
-                with file_lock:
-                    if current_txt_path is None:
-                        stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-                        current_txt_path = TRANSCRIPTS_DIR / f"Call_{stamp}_Manual.txt"
-                    with open(current_txt_path, "w", encoding="utf-8-sig", newline="\n") as f:
-                        f.write(content)
-                        f.flush()
-            elif action in ("open_notepad", "open_txt"):
-                if current_txt_path and current_txt_path.exists():
-                    subprocess.Popen(["xdg-open", str(current_txt_path)])
+        await websocket.send(json.dumps({
+            "type": "call_state",
+            "state": call_state,
+            "caller_id": caller_id,
+            "filename": current_txt_path.name if current_txt_path else "",
+        }, ensure_ascii=False))
+        if current_txt_path and current_txt_path.exists():
+            with file_lock:
+                safe_text = current_txt_path.read_text(encoding="utf-8-sig", errors="replace")
+            await websocket.send(json.dumps({
+                "type": "file_sync",
+                "filename": current_txt_path.name,
+                "content": safe_text,
+                "incident": current_incident,
+            }, ensure_ascii=False))
+
+        try:
+            async for message in websocket:
+                data = json.loads(message)
+                action = data.get("action")
+                if action == "set_lang" and data.get("lang") in recognizers:
+                    active_lang = data["lang"]
+                elif action == "simulate_ringing":
+                    handle_incoming(data.get("caller_id", "9847012345"))
+                elif action == "call_start":
+                    handle_call_start(data.get("caller_id", "Unknown"))
+                elif action == "call_end":
+                    handle_call_end()
+                elif action == "set_incident":
+                    code = data.get("code", "")
+                    if code in INCIDENT_RULES:
+                        rule = INCIDENT_RULES[code]
+                        current_incident = {
+                            "code": code,
+                            "label": rule["label"],
+                            "dispatch": rule["dispatch"],
+                            "priority": rule["priority"],
+                            "confidence": 1.0,
+                        }
+                        write_txt_file(sync_ui=True)
+                    elif code == "GENERAL_INQUIRY":
+                        current_incident = {
+                            "code": "GENERAL_INQUIRY",
+                            "label": "General Inquiry / Unclassified",
+                            "dispatch": "Police Control (100)",
+                            "priority": "NORMAL",
+                            "confidence": 1.0,
+                        }
+                        write_txt_file(sync_ui=True)
+                elif action == "save_note":
+                    content = data.get("content", "")
+                    if not isinstance(content, str):
+                        continue
+                    TRANSCRIPTS_DIR.mkdir(parents=True, exist_ok=True)
+                    with file_lock:
+                        if current_txt_path is None:
+                            stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+                            current_txt_path = TRANSCRIPTS_DIR / f"Call_{stamp}_Manual.txt"
+                        with open(current_txt_path, "w", encoding="utf-8-sig", newline="\n") as f:
+                            f.write(content)
+                            f.flush()
+                elif action in ("open_notepad", "open_txt"):
+                    if current_txt_path and current_txt_path.exists():
+                        subprocess.Popen(["xdg-open", str(current_txt_path)])
+        except websockets.exceptions.ConnectionClosed:
+            pass
     finally:
         clients.discard(websocket)
 
