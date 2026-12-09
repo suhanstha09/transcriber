@@ -48,10 +48,10 @@ Write-Host "Installing requirements..." -ForegroundColor Cyan
 $wheels_dir = Join-Path $PWD "deploy\wheels"
 if (Test-Path $wheels_dir) {
     Write-Host "Using offline wheels from $wheels_dir" -ForegroundColor Cyan
-    & &quot;$venv_pip&quot; install --find-links $wheels_dir --no-index -r "$PWD\requirements-windows.txt"
+    & $venv_pip install --find-links $wheels_dir --no-index -r "$PWD\requirements-windows.txt"
 } else {
     Write-Host "Downloading packages online..." -ForegroundColor Yellow
-    & &quot;$venv_pip&quot; install -r "$PWD\requirements-windows.txt"
+    & $venv_pip install -r "$PWD\requirements-windows.txt"
 }
 
 # ── 5. Locate MicroSIP ini and inject softphone hook commands ────────
@@ -69,25 +69,42 @@ if ($microsip_ini) {
     Write-Host "Found MicroSIP ini: $microsip_ini" -ForegroundColor Green
     $ini_content = Get-Content -Path $microsip_ini -Raw
 
-    # Inject command mappings if not already present
-    $cmd_mappings = @{
-        "cmdIncomingCall" = '"C:\CallTranscriber\deploy\softphone_hook.py" incoming'
-        "cmdCallAnswer" = '"C:\CallTranscriber\deploy\softphone_hook.py" call_start'
-        "cmdCallStart" = '"C:\CallTranscriber\deploy\softphone_hook.py" call_start'
-        "cmdCallEnd" = '"C:\CallTranscriber\deploy\softphone_hook.py" call_end'
-    }
-
-    foreach ($kv in $cmd_mappings) {
-        $key, $value = $kv.Key, $kv.Value
-        if ($ini_content -notmatch [regex]::Escape($key)) {
-            # Append to the end of the INI file
-            $ini_content += "`n[$key]" + "`n" + $value + "`n"
-            Set-Content -Path $microsip_ini -Value $ini_content
-            Write-Host "  Injected $key -> $value" -ForegroundColor Green
-        } else {
-            Write-Host "  $key already present in $microsip_ini" -ForegroundColor Yellow
+    $cmd_mappings = @(
+        'cmdIncomingCall="C:\CallTranscriber\deploy\softphone_hook.py" incoming',
+        'cmdCallAnswer="C:\CallTranscriber\deploy\softphone_hook.py" call_start',
+        'cmdCallStart="C:\CallTranscriber\deploy\softphone_hook.py" call_start',
+        'cmdCallEnd="C:\CallTranscriber\deploy\softphone_hook.py" call_end'
+    )
+    $commandsSection = [regex]::Match($ini_content, '(?im)^\[Commands\]\s*$')
+    if (-not $commandsSection.Success) {
+        $ini_content = $ini_content.TrimEnd() + "`r`n`r`n[Commands]`r`n" +
+            (($cmd_mappings -join "`r`n") + "`r`n")
+        Write-Host "  Added [Commands] section with softphone hooks" -ForegroundColor Green
+    } else {
+        $sectionBodyStart = $commandsSection.Index + $commandsSection.Length
+        $remainingIni = $ini_content.Substring($sectionBodyStart)
+        $nextSection = [regex]::Match($remainingIni, '(?im)^\[.+\]\s*$')
+        $sectionBodyLength = if ($nextSection.Success) { $nextSection.Index } else { $remainingIni.Length }
+        $sectionBody = $remainingIni.Substring(0, $sectionBodyLength)
+        $missingMappings = @()
+        foreach ($mapping in $cmd_mappings) {
+            $key = $mapping.Split('=', 2)[0]
+            if ($sectionBody -notmatch "(?im)^\s*$([regex]::Escape($key))\s*=") {
+                $missingMappings += $mapping
+            } else {
+                Write-Host "  $key already present in [Commands]" -ForegroundColor Yellow
+            }
+        }
+        if ($missingMappings.Count -gt 0) {
+            $insertAt = $sectionBodyStart + $sectionBodyLength
+            $ini_content = $ini_content.Insert(
+                $insertAt,
+                "`r`n" + (($missingMappings -join "`r`n") + "`r`n")
+            )
+            Write-Host "  Added missing softphone hooks to [Commands]" -ForegroundColor Green
         }
     }
+    Set-Content -Path $microsip_ini -Value $ini_content
 } else {
     Write-Host "WARNING: Could not locate microsip.ini - manual MicroSIP config required" -ForegroundColor Red
 }
@@ -101,7 +118,9 @@ Write-Host "Added StartTranscriber.vbs to Windows Startup" -ForegroundColor Gree
 
 # ── 7. Launch the worker silently ──────────────────────────────────
 Write-Host "Launching transcriber worker..." -ForegroundColor Cyan
-& &quot;$venv_python&quot; "$INSTALL_DIR\worker_windows.py" 2>&1 | Out-String
+Start-Process -FilePath $venv_python `
+    -ArgumentList "`"$INSTALL_DIR\worker_windows.py`"" `
+    -WindowStyle Hidden
 
 Write-Host "=== Installation complete ===" -ForegroundColor Cyan
 Write-Host "The transcriber will auto-launch at every Windows login." -ForegroundColor Cyan

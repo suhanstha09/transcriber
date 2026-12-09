@@ -35,6 +35,7 @@ from incident_classifier import CallIncidentTracker, INCIDENT_RULES
 from nepali_normalizer import clean_transcript
 
 BASE_DIR = Path(__file__).resolve().parent
+TRANSCRIPTS_DIR = Path(os.getenv("USERPROFILE", Path.home())) / "Desktop" / "CallTranscripts"
 # For Windows deployment, models are expected at C:\CallTranscriber\models\
 # Fall back to relative paths if running from source tree
 MODELS_DIR = Path(__file__).resolve().parent / "models"
@@ -63,6 +64,7 @@ active_lang = "ne"
 # ──────────────────────────────────────────────────────────────────────
 
 is_transcribing = False
+stop_event = threading.Event()
 call_state = "STANDBY"
 caller_id = "Unknown"
 call_started_at = None
@@ -130,9 +132,18 @@ def build_txt_content() -> str:
     return "\n".join(header + transcript_lines) + "\n"
 
 
+def extract_transcript_lines(content: str) -> list[str]:
+    separator = "=================================================="
+    _, found, remainder = content.partition(separator)
+    if found:
+        _, found, remainder = remainder.partition(separator)
+        if found:
+            return remainder.lstrip("\r\n").splitlines()
+    return content.splitlines()
+
+
 def write_txt_file(sync_ui: bool = True):
     global current_txt_path
-    TRANSCRIPTS_DIR = Path(os.getenv("USERPROFILE", Path.home())) / "Desktop" / "CallTranscripts"
     TRANSCRIPTS_DIR.mkdir(parents=True, exist_ok=True)
     with file_lock:
         if current_txt_path is None:
@@ -331,6 +342,8 @@ def audio_capture_loop(device=None, speaker="CALLER"):
                     continue
 
                 if not is_transcribing:
+                    if speech_buf.size >= 4000:
+                        commit_buffer(speech_buf)
                     speech_buf = np.zeros(0, dtype=np.float32)
                     silence_samples = 0
                     last_partial_samples = 0
@@ -396,216 +409,6 @@ def audio_capture_loop(device=None, speaker="CALLER"):
         t.join()
     pa.terminate()
 
-def decode_audio(audio_16k: np.ndarray) -> tuple[str, str]:
-    with rec_lock:
-        lang = active_lang
-        rec = recognizers[lang]
-        stream = rec.create_stream()
-        audio_norm = normalize_audio(audio_16k)
-        stream.accept_waveform(16000, audio_norm)
-        rec.decode_stream(stream)
-        text = unicodedata.normalize("NFC", stream.result.text.strip())
-        return text, lang
-
-
-# ──────────────────────────────────────────────────────────────────────
-# Audio capture loop (Windows-adapted from Linux worker)
-# ──────────────────────────────────────────────────────────────────────
-
-def audio_capture_loop(device=None, speaker="CALLER"):
-    SR = 16000
-
-    # Pre-ring buffer: ~0.38s of audio before RMS triggers
-    PRE_RING_BUF_CHUNKS = 6
-    pre_ring_buf = deque(maxlen=PRE_RING_BUF_CHUNKS)
-
-    speech_buf = np.zeros(0, dtype=np.float32)
-    silence_samples = 0
-    last_partial_samples = 0
-    last_text = ""
-
-    def commit_buffer(buf: np.ndarray):
-        global current_incident
-        # Decode audio using sherpa-onnx recognizer, then normalize via Nepali normalizer
-        text, lang = decode_audio(buf) if buf.size > 0 else ("", "ne")
-        text = clean_transcript(text)
-        if not text:
-            return
-        current_incident = tracker.update(text)
-        ts = datetime.now().strftime("%H:%M:%S")
-        transcript_lines.append(f"[{ts}] {speaker}: {text}")
-        write_txt_file(sync_ui=True)
-        broadcast({
-            "type": "final",
-            "speaker": speaker,
-            "lang": lang,
-            "time": ts,
-            "text": text,
-            "incident": current_incident,
-        })
-
-    # Default to WASAPI Loopback on the playback headset (CALLER)
-    # Fall back to default microphone (OPERATOR) if pyaudiowpatch fails
-    try:
-        wasapi_host = "windows.media.audio.capture"
-        default_input = pwa.default_audio_device()
-        # Prefer Loopback-capable device
-        call_device = None
-        for dev in pwa.get_all_audio_devices():
-            if "loopback" in dev["name"].lower() or "microphone" in dev["name"].lower():
-                call_device = dev
-                break
-        if call_device is None:
-            call_device = default_input
-
-        call_device_idx = call_device["index"] if call_device else None
-        operator_device_idx = None  # Will use default for operator
-
-        print(f"[Windows] Caller device: {call_device['name'] if call_device else 'default'}")
-        print(f"[Windows] Operator will use default input")
-
-    except Exception as e:
-        print(f"[Windows] Audio device init warning: {e}")
-        call_device_idx = None
-        operator_device_idx = None
-
-    with pwa.PAudioStream(samplerate=SR, channels=1, device=call_device_idx,
-                          dtype="float32") as stream:
-        # Pre-ring buffer: ~0.38s of audio captured before rms >= 0.005 triggers
-        PRE_RING_BUF_CHUNKS = 6
-        pre_ring_buf = deque(maxlen=PRE_RING_BUF_CHUNKS)
-
-        speech_buf = np.zeros(0, dtype=np.float32)
-        silence_samples = 0
-        last_partial_samples = 0
-        last_text = ""
-
-        def commit_buffer(buf: np.ndarray):
-            global current_incident
-            text = clean_transcript(buf.tobytes().decode("utf-8", errors="ignore")) if buf.size > 0 else ""
-            if not text:
-                return
-            current_incident = tracker.update(text)
-            ts = datetime.now().strftime("%H:%M:%S")
-            transcript_lines.append(f"[{ts}] {speaker}: {text}")
-            write_txt_file(sync_ui=True)
-            broadcast({
-                "type": "final",
-                "speaker": speaker,
-                "lang": "ne",
-                "time": ts,
-                "text": text,
-                "incident": current_incident,
-            })
-
-        # --- Pre-ring buffer: ~0.38s of audio before RMS triggers
-        pre_ring_buf = deque(maxlen=PRE_RING_BUF_CHUNKS)
-        speech_buf = np.zeros(0, dtype=np.float32)
-        silence_samples = 0
-        last_partial_samples = 0
-        last_text = ""
-        speech_start_time = None
-
-        # --- Constants (upgraded per spec) ---
-        SILENCE_COMMIT_SAMPLES = int(16000 * 0.75)    # 0.75s
-        PARTIAL_STEP_SAMPLES = int(16000 * 0.45)      # 0.45s
-        MAX_UTTERANCE_SAMPLES = int(16000 * 10.0)     # 10.0s
-
-        with stream:
-            while True:
-                try:
-                    chunk, _ = stream.read(1024)
-                except OSError:
-                    break
-
-                chunk_16k = chunk[:, 0]
-                rms_val = float(np.sqrt(np.mean(chunk_16k ** 2)))
-
-                if rms_val >= 0.005:
-                    # Speech detected — capture into pre-ring buffer
-                    pre_ring_buf.append(chunk_16k.copy())
-
-                    # If not yet transcribing, check if pre-ring buffer is full
-                    if not is_transcribing:
-                        # Pre-ring buffer full — start transcribing
-                        if len(pre_ring_buf) >= PRE_RING_BUF_CHUNKS:
-                            # Merge pre-ring content into speech buffer
-                            ring_concat = np.concatenate(list(pre_ring_buf))
-                            speech_buf = np.concatenate((ring_concat, speech_buf))
-                            is_transcribing = True
-                            call_state = "IN_CALL"
-                            last_start_ts = time.time()
-                            tracker.reset()
-                            current_incident = tracker.update("")
-                            transcript_lines = []
-                            current_txt_path = None
-                            write_txt_file(sync_ui=False)
-                            broadcast({
-                                "type": "call_state",
-                                "state": "IN_CALL",
-                                "caller_id": caller_id,
-                                "filename": current_txt_path.name if current_txt_path else "",
-                            })
-                            write_txt_file(sync_ui=True)
-                elif len(pre_ring_buf) > 0 and not is_transcribing:
-                    # Still in pre-ring mode, keep accumulating
-                    pass
-
-                # If currently transcribing, manage speech buffer
-                if is_transcribing:
-                    # Normalize and pad audio before feeding to recognizer
-                    audio_norm = normalize_audio(chunk_16k)
-
-                    # Append to speech buffer
-                    speech_buf = np.concatenate((speech_buf, audio_norm))
-
-                    silence_samples += len(audio_norm)
-
-                    # Check for partial interim every PARTIAL_STEP_SAMPLES
-                    if len(speech_buf) - last_partial_samples >= PARTIAL_STEP_SAMPLES and len(speech_buf) >= int(SR * 0.5):
-                        last_partial_samples = len(speech_buf)
-                        text, lang = decode_audio(speech_buf.copy())
-                        if text and text != last_text:
-                            last_text = text
-                            broadcast({
-                                "type": "interim",
-                                "speaker": speaker,
-                                "lang": lang,
-                                "time": datetime.now().strftime("%H:%M:%S"),
-                                "text": text,
-                            })
-
-                    # Check for silence commit: 0.75s of silence OR max utterance 10s
-                    if len(speech_buf) >= SILENCE_COMMIT_SAMPLES and silence_samples >= int(16000 * 0.75):
-                        # Commit final
-                        to_decode = speech_buf.copy()
-                        speech_buf = np.zeros(0, dtype=np.float32)
-                        silence_samples = 0
-                        last_text = ""
-                        commit_buffer(to_decode)
-
-                    elif len(speech_buf) >= MAX_UTTERANCE_SAMPLES:
-                        # Max utterance length reached — force final
-                        to_decode = speech_buf.copy()
-                        speech_buf = np.zeros(0, dtype=np.float32)
-                        silence_samples = 0
-                        last_text = ""
-                        commit_buffer(to_decode)
-
-                    # Also commit if speech started and 0.75s elapsed with speech present
-                    if speech_start_time and (time.time() - speech_start_time) > 0.75 and len(speech_buf) > int(SR * 0.3):
-                        to_decode = speech_buf.copy()
-                        speech_buf = np.zeros(0, dtype=np.float32)
-                        silence_samples = 0
-                        last_text = ""
-                        commit_buffer(to_decode)
-
-                elif len(pre_ring_buf) > 0 and not is_transcribing:
-                    pass  # Keep accumulating in pre-ring mode
-
-    # Cleanup on exit
-    is_transcribing = False
-    call_state = "STANDBY"
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -640,7 +443,10 @@ def linphone_monitor_loop():
     while True:
         try:
             import psutil
-            running = any(p.name.lower() == "microsip.exe" for p in psutil.process_iter())
+            running = any(
+                (process.info.get("name") or "").lower() == "microsip.exe"
+                for process in psutil.process_iter(["name"])
+            )
             broadcast({
                 "type": "microsip_status",
                 "client": "MicroSIP",
@@ -731,6 +537,7 @@ async def ws_handler(websocket, path=None):
                     continue
                 TRANSCRIPTS_DIR.mkdir(parents=True, exist_ok=True)
                 with file_lock:
+                    transcript_lines[:] = extract_transcript_lines(content)
                     if current_txt_path is None:
                         stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
                         current_txt_path = TRANSCRIPTS_DIR / f"Call_{stamp}_Manual.txt"

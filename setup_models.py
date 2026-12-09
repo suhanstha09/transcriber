@@ -10,6 +10,7 @@ manual download instructions.
 """
 
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -64,37 +65,20 @@ def download_with_hf_hub():
 
         print(f"Downloading {filename}...", end=" ")
         try:
-            # Download directly to the models directory
+            target = MODELS_DIR / filename
             downloaded_path = hf_hub_download(
                 repo_id=REPO_ID,
                 filename=filename,
                 cache_dir=str(MODELS_DIR),
             )
-            # After download, the file might be at the exact path or in a substructure
             if downloaded_path and os.path.exists(downloaded_path):
-                # Move/copy to expected location if needed
-                target = MODELS_DIR / filename
-                if not target.exists():
+                if Path(downloaded_path).resolve() != target.resolve():
                     shutil.copy2(downloaded_path, str(target))
-                    size = os.path.getsize(target)
-                    print(f"OK ({size} bytes)")
-                else:
-                    size = os.path.getsize(target)
-                    print(f"OK ({size} bytes)")
+                size = os.path.getsize(target)
+                print(f"OK ({size} bytes)")
             else:
-                # Check if it ended up somewhere else in Models dir
-                found = False
-                for root, dirs, files in os.walk(MODELS_DIR):
-                    if filename in files:
-                        fpath = Path(root) / filename
-                        shutil.copy2(str(fpath), str(target))
-                        size = os.path.getsize(target)
-                        print(f"OK ({size} bytes)")
-                        found = True
-                        break
-                if not found:
-                    print("(downloaded but path unknown)")
-                    all_ok = False
+                print("(downloaded file path unavailable)")
+                all_ok = False
         except Exception as e:
             print(f"FAILED: {e}")
             all_ok = False
