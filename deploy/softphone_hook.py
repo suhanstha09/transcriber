@@ -16,9 +16,9 @@ Softphone values:
 """
 
 import json
+import os
 import socket
 import sys
-from pathlib import Path
 
 # Try WebSocket fallback first, then UDP
 WORKER_WS = "ws://127.0.0.1:8766"
@@ -63,7 +63,7 @@ def send_event(event, caller_id=""):
     event_dict = {
         "event": event,
         "caller_id": caller_id,
-        "softphone": "linphone" if event != "incoming" else "linphone",
+        "softphone": "microsip" if os.name == "nt" else "linphone",
     }
 
     # Try UDP first

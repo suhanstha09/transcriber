@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="ne">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nepal Police Control Room - Live Call Transcription</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: "Segoe UI", "Nirmala UI", "Noto Sans Devanagari", sans-serif;
+    background: #eef0f3;
+    color: #111827;
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .ws-banner {
+    background: #b91c1c;
+    color: #ffffff;
+    font-size: 12px;
+    font-weight: 700;
+    padding: 5px 14px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .ws-banner.connected { background: #0b3d6b; }
+  .strip {
+    background: #ffffff;
+    border-bottom: 1px solid #bfc6d0;
+    padding: 7px 14px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 13px;
+  }
+  .strip-group { display: flex; gap: 7px; align-items: center; flex-wrap: wrap; }
+  .label { font-weight: 600; color: #374151; }
+  .call-state {
+    font-weight: 700;
+    padding: 3px 8px;
+    border: 1px solid #9ca3af;
+    background: #f3f4f6;
+    color: #111827;
+  }
+  .call-state.ringing { background: #fef3c7; border-color: #d97706; color: #92400e; }
+  .call-state.incall { background: #dcfce7; border-color: #15803d; color: #14532d; }
+  .call-state.ended { background: #fee2e2; border-color: #b91c1c; color: #7f1d1d; }
+
+  input[type="text"], select {
+    border: 1px solid #9ca3af;
+    background: #ffffff;
+    color: #111827;
+    padding: 4px 8px;
+    font-size: 13px;
+    font-family: inherit;
+  }
+  button {
+    border: 1px solid #6b7280;
+    background: #f9fafb;
+    color: #111827;
+    padding: 4px 10px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-block;
+  }
+  button:hover { background: #e5e7eb; }
+  button.primary { background: #0b3d6b; color: #ffffff; border-color: #0b3d6b; }
+  button.primary:hover { background: #082d50; }
+  button.danger { background: #b91c1c; color: #ffffff; border-color: #991b1b; }
+
+  .incident-bar {
+    background: #f8fafc;
+    border-bottom: 1px solid #bfc6d0;
+    padding: 7px 14px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    font-size: 13px;
+  }
+  .irs-assist {
+    background: #eaf1f8;
+    border-bottom: 1px solid #bfc6d0;
+    padding: 7px 14px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+  }
+  .irs-assist textarea {
+    flex: 1 1 260px;
+    min-width: 180px;
+    min-height: 34px;
+    max-height: 80px;
+    resize: vertical;
+    padding: 5px 8px;
+    border: 1px solid #9ca3af;
+    font: inherit;
+  }
+  .irs-assist-status {
+    flex: 1 1 220px;
+    color: #374151;
+    font-size: 12px;
+  }
+  .priority-tag {
+    font-weight: 700;
+    padding: 2px 8px;
+    color: #ffffff;
+    background: #0b3d6b;
+    font-size: 12px;
+  }
+  .priority-tag.CRITICAL { background: #b91c1c; }
+  .priority-tag.HIGH { background: #b45309; }
+  .priority-tag.MEDIUM { background: #0b3d6b; }
+  .priority-tag.LOW { background: #4b5563; }
+
+  .workspace {
+    flex: 1;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+    padding: 10px;
+    min-height: 0;
+  }
+  .pane {
+    background: #ffffff;
+    border: 1px solid #bfc6d0;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .pane-header {
+    background: #e5e7eb;
+    border-bottom: 1px solid #bfc6d0;
+    padding: 6px 12px;
+    font-size: 13px;
+    font-weight: 700;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .stream-body {
+    flex: 1;
+    padding: 12px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .utt {
+    border-left: 4px solid #0b3d6b;
+    background: #f9fafb;
+    padding: 8px 12px;
+    border-top: 1px solid #e5e7eb;
+    border-right: 1px solid #e5e7eb;
+    border-bottom: 1px solid #e5e7eb;
+  }
+  .utt.op { border-left-color: #15803d; }
+  .utt-meta { font-size: 11px; color: #4b5563; margin-bottom: 3px; font-weight: 600; }
+  .utt-text { font-size: 18px; line-height: 1.6; color: #111827; }
+  .interim-box {
+    border: 1px solid #d97706;
+    border-left: 4px solid #d97706;
+    background: #fef9c3;
+    padding: 8px 12px;
+    font-size: 18px;
+    line-height: 1.5;
+    color: #111827;
+    display: none;
+  }
+  textarea#notepad {
+    flex: 1;
+    width: 100%;
+    border: none;
+    resize: none;
+    padding: 12px;
+    font-family: "Nirmala UI", "Noto Sans Devanagari", "Consolas", monospace;
+    font-size: 17px;
+    line-height: 1.6;
+    color: #111827;
+    background: #ffffff;
+    outline: none;
+  }
+  .pane-footer {
+    background: #f3f4f6;
+    border-top: 1px solid #d1d5db;
+    padding: 4px 12px;
+    font-size: 12px;
+    font-weight: 600;
+    color: #15803d;
+  }
+</style>
+</head>
+<body>
+
+<div id="wsBanner" class="ws-banner">
+  <span>NEPAL POLICE CONTROL ROOM — LIVE CALL TRANSCRIPTION</span>
+  <span id="wsStatus">WS: Disconnected 127.0.0.1:8766</span>
+  <span id="softphoneStatus">Softphone: Checking...</span>
+</div>
+
+<div class="strip">
+  <div class="strip-group">
+    <span class="label">Status:</span>
+    <span id="callState" class="call-state">STANDBY</span>
+    <span id="callTimer" style="font-weight:700;">00:00</span>
+    <span class="label">Caller ID:</span>
+    <input type="text" id="callerInput" placeholder="Caller ID" style="width:125px;">
+    <button id="callStart" class="primary" type="button">Pick Up / Start Call</button>
+    <button id="callEnd" class="danger" type="button">End Call</button>
+  </div>
+  <div class="strip-group">
+    <button id="openTxt" class="primary" type="button">Open .txt</button>
+    <button id="copyTranscript" type="button">Copy Transcript</button>
+    <button id="clearStream" type="button">Clear</button>
+  </div>
+</div>
+
+<div class="incident-bar">
+  <div class="strip-group">
+    <span class="label">Language:</span>
+    <select id="langSelect">
+      <option value="ne" selected>नेपाली (Nepali)</option>
+      <option value="hi">हिन्दी (Hindi)</option>
+    </select>
+    <span class="label" style="margin-left:8px;">Incident:</span>
+    <strong id="incidentLabel">General Inquiry / Unclassified</strong>
+    <span class="label" style="margin-left:6px;">Priority:</span>
+    <span id="priorityTag" class="priority-tag">NORMAL</span>
+    <span class="label" style="margin-left:6px;">Dispatch:</span>
+    <strong id="dispatchLabel">Police Control (100)</strong>
+  </div>
+  <div class="strip-group">
+    <span class="label">Override:</span>
+    <select id="incidentOverride">
+      <option value="">-- Auto Detect --</option>
+      <option value="ROAD_ACCIDENT">Road Accident / Traffic</option>
+      <option value="ASSAULT_VIOLENCE">Assault / Fight / Threat</option>
+      <option value="THEFT_ROBBERY">Theft / Robbery / Burglary</option>
+      <option value="WOMEN_CHILD_MISSING">Women / Child / Missing</option>
+      <option value="FIRE_DISASTER">Fire / Landslide / Flood</option>
+      <option value="MEDICAL_AMBULANCE">Medical Emergency</option>
+      <option value="PUBLIC_NUISANCE_NARCOTICS">Narcotics / Disturbance</option>
+      <option value="GENERAL_INQUIRY">General Inquiry</option>
+    </select>
+  </div>
+</div>
+
+<div class="irs-assist">
+  <label class="label" for="irsDescription">IRS description draft:</label>
+  <textarea id="irsDescription" placeholder="Waiting for caller speech..." aria-label="IRS description draft"></textarea>
+  <select id="irsFieldChoice" aria-label="Choose IRS description field" hidden></select>
+  <select id="irsNumberFieldChoice" aria-label="Choose IRS caller-number field" hidden></select>
+  <button id="fillIrsDescription" class="primary" type="button" disabled>Fill IRS form</button>
+  <span id="irsAssistStatus" class="irs-assist-status" role="status">Uses caller ID received by the transcriber when available. Review before submitting.</span>
+</div>
+
+<div class="workspace">
+  <div class="pane">
+    <div class="pane-header">
+      <span>Live Incoming Stream</span>
+      <span style="font-weight:400; color:#4b5563;">Real-time Nepali / Hindi ASR</span>
+    </div>
+    <div id="streamBody" class="stream-body">
+      <div style="color:#6b7280; font-style:italic;">Waiting for a confirmed call, or click "Pick Up / Start Call"...</div>
+      <div id="interimBox" class="interim-box"></div>
+    </div>
+  </div>
+
+  <div class="pane">
+    <div class="pane-header">
+      <span>Transcript Editor (Auto-Saved to Notepad .txt)</span>
+    </div>
+    <textarea id="notepad" placeholder="Transcript lines auto-save here as you speak. You can edit text directly..."></textarea>
+    <div id="fileFooter" class="pane-footer">File: Waiting for conversation...</div>
+  </div>
+</div>
+
+<script src="transcript_summary.js"></script>
+<script src="dashboard.js"></script>
+</body>
+</html>

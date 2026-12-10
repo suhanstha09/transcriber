@@ -468,21 +468,21 @@ def udp_hook_listener():
 
 
 # ──────────────────────────────────────────────────────────────────────
-# Linphone monitor loop (Windows equivalent)
+# MicroSIP monitor loop
 # ──────────────────────────────────────────────────────────────────────
 
-def linphone_monitor_loop():
-    # Report the Linphone Desktop process without treating it as an active call.
+def microsip_monitor_loop():
+    # Report the MicroSIP process; call state and caller ID arrive through its command hooks.
     while True:
         try:
             import psutil
             running = any(
-                Path(process.info.get("name") or "").stem.lower() == "linphone"
+                Path(process.info.get("name") or "").stem.lower() == "microsip"
                 for process in psutil.process_iter(["name"])
             )
             broadcast({
                 "type": "microsip_status",
-                "client": "Linphone",
+                "client": "MicroSIP",
                 "running": running,
             })
         except Exception:
@@ -582,7 +582,7 @@ async def run_server(device=None):
     global ws_loop
     ws_loop = asyncio.get_running_loop()
     threading.Thread(target=udp_hook_listener, daemon=True).start()
-    threading.Thread(target=linphone_monitor_loop, daemon=True).start()
+    threading.Thread(target=microsip_monitor_loop, daemon=True).start()
     threading.Thread(target=audio_capture_loop, args=(device, "CALLER"), daemon=True).start()
 
     async with serve(ws_handler, WS_HOST, WS_PORT):
